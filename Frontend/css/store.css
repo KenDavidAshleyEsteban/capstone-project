@@ -10,6 +10,107 @@
   font-size: 0.85rem;
 }
 
+.store-contribute {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.store-contribute h2 {
+  margin-bottom: 8px;
+  font-size: 1.3rem;
+}
+
+.store-contribute > :last-child {
+  flex-shrink: 0;
+}
+
+.store-editor {
+  margin-top: 20px;
+  scroll-margin-top: 100px;
+}
+
+.store-editor[hidden],
+.store-delete-confirm[hidden] {
+  display: none;
+}
+
+.store-editor > p {
+  margin: 10px 0 22px;
+  line-height: 1.6;
+}
+
+.store-form fieldset {
+  min-width: 0;
+  padding: 20px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.store-form legend {
+  padding-right: 12px;
+  font-weight: 800;
+  color: var(--yellow);
+}
+
+.store-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.store-form label {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.store-form small,
+.store-field-hint {
+  font-size: 0.82rem;
+  font-weight: 400;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.store-form textarea {
+  min-height: 90px;
+}
+
+.store-field-wide {
+  grid-column: 1 / -1;
+}
+
+.store-form-actions,
+.store-manage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.store-action-status:not(:empty) {
+  margin: 18px 0;
+  padding: 12px 16px;
+  border-left: 3px solid var(--yellow);
+  background: var(--surface);
+  color: var(--text);
+  line-height: 1.6;
+}
+
+.store-editor :is(input, textarea):focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 3px;
+}
+
+.store-map.is-picking {
+  cursor: crosshair;
+  outline: 3px solid var(--yellow);
+  outline-offset: -3px;
+}
+
 .store-map-panel {
   overflow: hidden;
   border: 1px solid var(--line);
@@ -87,6 +188,80 @@
   display: flex;
   flex-direction: column;
   align-items: stretch;
+  overflow-wrap: anywhere;
+}
+
+.store-card h3 {
+  margin-top: 16px;
+}
+
+.store-description,
+.store-address,
+.store-details dd {
+  white-space: pre-line;
+}
+
+.store-card .store-address {
+  margin: 14px 0;
+  line-height: 1.6;
+}
+
+.store-details {
+  display: grid;
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.store-details:empty {
+  display: none;
+}
+
+.store-details dt {
+  margin-bottom: 4px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.store-details dd {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.6;
+}
+
+.store-details a {
+  color: var(--yellow);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.store-manage-actions {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.store-delete-confirm {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+
+.store-delete-confirm p {
+  margin-bottom: 12px;
+}
+
+.store-delete-confirm button {
+  margin: 4px 0;
+}
+
+.store-empty p {
+  margin-top: 8px;
+}
+
+.store-empty > a {
+  margin-top: 16px;
 }
 
 .store-card.is-selected {
@@ -174,6 +349,19 @@
 }
 
 @media (max-width: 640px) {
+  .store-contribute {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .store-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .store-form-actions > * {
+    flex: 1 1 auto;
+  }
+
   .store-map-heading {
     align-items: flex-start;
     flex-direction: column;

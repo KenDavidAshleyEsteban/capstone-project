@@ -12,6 +12,7 @@ const PointClaim = require('../models/PointClaim');
 const RewardRedemption = require('../models/RewardRedemption');
 const Sale = require('../models/Sale');
 const { inventoryStatus } = require('../utils/productValidation');
+const deductStock = require('../utils/deductStock');
 const { today } = require('../utils/saleValidation');
 const { receiptToken, receiptNonce } = require('../utils/receiptToken');
 const rewards = require('../utils/rewardCatalog');
@@ -118,14 +119,12 @@ router.post('/reservations', route(async (req, res) => {
       return { reservation: existing, created: false };
     }
     const identity = mongoose.isObjectIdOrHexString(req.body.productId) ? { $or: [{ _id: req.body.productId }, { id: req.body.productId }] } : { id: req.body.productId };
-    const product = await Product.findOne(identity).session(session);
+    let product = await Product.findOne(identity).session(session);
     if (!product) throw fail(404, 'This product is no longer available.');
-    if (product.stock < req.body.quantity || ['Pre-order', 'Restock Soon'].includes(product.status)) throw fail(409, 'Not enough stock is available for pickup. Refresh the catalog.');
     const owner = mongoose.isObjectIdOrHexString(product.storeId) && await User.findById(product.storeId).session(session);
     if (!owner?.isVerified || !['seller', 'admin'].includes(owner.role)) throw fail(409, 'This store is not accepting reservations.');
-    product.stock -= req.body.quantity;
-    product.status = inventoryStatus(product.stock, product.status);
-    await product.save({ session });
+    product = await deductStock(product, req.body.quantity, session, { forPickup: true });
+    if (!product) throw fail(409, 'Not enough stock is available for pickup. Refresh the catalog.');
     const [reservation] = await Reservation.create([{
       id: `RSV-${randomUUID()}`, buyerId, customer: req.commerceUser.username,
       storeId: product.storeId, store: owner.storeName || `${owner.username}'s store`,

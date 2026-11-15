@@ -855,88 +855,10 @@
 
   function renderStores() {
     shell(`
-      ${titleBlock("Store network", "Explore your local hobby stores", "Browse the map, discover partner shops, and explore the area before your next visit.")}
-      <section class="toolbar single" aria-label="Find stores">
-        <label for="storeSearch" class="store-search-label">Find a store</label>
-        <input type="search" id="storeSearch" placeholder="Search store, barangay, specialty" aria-controls="stores" />
-      </section>
-      <section class="store-map-panel" aria-labelledby="storeMapTitle">
-        <div class="store-map-heading">
-          <div><span class="pill yellow">Baguio City</span><h2 id="storeMapTitle">Explore the neighborhood</h2><p>Choose a pin or select a shop below to see its area.</p></div>
-          <button type="button" class="ghost-btn" id="showAllStores">Show all stores</button>
-        </div>
-        <div id="storeMap" class="store-map" role="region" aria-label="Map of local store areas in Baguio" aria-describedby="storeMapNote storeMapStatus" tabindex="0"></div>
-        <div class="store-map-caption">
-          <p id="storeMapNote">Pins show approximate building, street, or neighborhood locations. Check the listed stall or shop address before visiting.</p>
-          <p id="storeMapStatus" role="status"></p>
-        </div>
-      </section>
-      <p class="store-results" id="storeResults" role="status"></p>
-      <section class="store-grid" id="stores" aria-label="Matching stores"></section>
+      ${titleBlock("Store directory", "Your local hobby stores", "Find a store, share its location, and help fellow builders plan their next visit.")}
+      <div id="storeDirectory"></div>
     `);
-
-    const mapFeature = window.GUNPLA_STORE_MAP;
-    const mapContainer = byId("storeMap");
-    let selectedId = null;
-    const selectStore = (id, moveToMap = false) => {
-      selectedId = id;
-      byId("stores").querySelectorAll("[data-store-id]").forEach((card) => {
-        const selected = card.dataset.storeId === id;
-        card.classList.toggle("is-selected", selected);
-        card.querySelector(".store-map-btn")?.setAttribute("aria-pressed", String(selected));
-      });
-      storeMap.selectStore(id);
-      if (moveToMap) {
-        mapContainer.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "center" });
-        mapContainer.focus({ preventScroll: true });
-      }
-    };
-    const storeMap = mapFeature.create({ container: mapContainer, status: byId("storeMapStatus"), onSelect: selectStore });
-    byId("showAllStores").disabled = !storeMap.available;
-
-    const draw = () => {
-      const query = byId("storeSearch").value.trim().toLowerCase();
-      const stores = DATA.stores.filter((store) => `${store.name} ${store.barangay} ${store.location} ${store.specialties.join(" ")}`.toLowerCase().includes(query));
-      if (!stores.some((store) => store.id === selectedId)) selectedId = null;
-      byId("storeResults").textContent = `${stores.length} ${stores.length === 1 ? "store" : "stores"} found${query ? " for your search" : " in Baguio"}`;
-      byId("showAllStores").disabled = !storeMap.available || !stores.length;
-      byId("stores").innerHTML = stores.map((store) => {
-        const urls = mapFeature.links(store);
-        const canShowOnMap = storeMap.available && mapFeature.hasCoordinates(store);
-        return `
-        <article class="info-card store-card" data-store-id="${escapeHtml(store.id)}">
-          <div class="card-row"><span class="pill red">${escapeHtml(store.barangay)}</span>${Number.isFinite(store.rating) ? `<span aria-label="Rated ${escapeHtml(store.rating)} out of 5">★ ${escapeHtml(store.rating)}</span>` : ""}</div>
-          <h3>${escapeHtml(store.name)}</h3><p>${escapeHtml(store.description)}</p>
-          <small>${escapeHtml(store.location)}</small>
-          <div class="card-row wrap">${store.specialties.map((item) => `<span class="pill">${escapeHtml(item)}</span>`).join("")}</div>
-          <div class="store-card-actions">
-            ${canShowOnMap
-              ? `<button type="button" class="primary-btn store-map-btn" aria-label="View ${escapeHtml(store.name)} on map" aria-controls="storeMap" aria-pressed="false">View on map</button>`
-              : `<a class="primary-btn" href="${escapeHtml(urls.map)}" target="_blank" rel="noopener noreferrer">Open map ↗</a>`}
-            <a class="ghost-btn" href="${escapeHtml(urls.directions)}" target="_blank" rel="noopener noreferrer" aria-label="Directions to the ${escapeHtml(store.name)} area (opens Google Maps)">Directions ↗</a>
-          </div>
-          ${urls.streetView ? `<a class="store-street-view" href="${escapeHtml(urls.streetView)}" target="_blank" rel="noopener noreferrer" aria-label="Street View near ${escapeHtml(store.name)} (opens Google Maps)">Street View nearby ↗</a>` : ""}
-        </article>`;
-      }).join("") || `<div class="empty store-empty"><h3>No stores found</h3><p>Try a different store name, barangay, or specialty.</p><button type="button" class="ghost-btn" id="clearStoreSearch">Clear search</button></div>`;
-      storeMap.setStores(stores);
-      if (selectedId) selectStore(selectedId);
-    };
-    byId("stores").addEventListener("click", (event) => {
-      const button = event.target.closest(".store-map-btn");
-      if (button) selectStore(button.closest("[data-store-id]").dataset.storeId, true);
-      if (event.target.closest("#clearStoreSearch")) {
-        byId("storeSearch").value = "";
-        draw();
-        byId("storeSearch").focus();
-      }
-    });
-    byId("showAllStores").addEventListener("click", () => {
-      selectedId = null;
-      byId("storeSearch").value = "";
-      draw();
-    });
-    byId("storeSearch").addEventListener("input", draw);
-    draw();
+    window.GUNPLA_STORES.mount({ container: byId("storeDirectory"), api: API, getAccount: currentAccount });
   }
 
   function renderEvents() {

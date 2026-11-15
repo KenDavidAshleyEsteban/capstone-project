@@ -12,7 +12,7 @@
     && Math.abs(store.coordinates[1]) <= 180;
 
   function links(store) {
-    const address = encodeURIComponent(store.mapLocation || store.location);
+    const address = encodeURIComponent(store.mapLocation || [store.location, store.barangay, store.city].filter(Boolean).join(", "));
     return {
       map: `https://www.google.com/maps/search/?api=1&query=${address}`,
       directions: `https://www.google.com/maps/dir/?api=1&destination=${address}`,
@@ -22,13 +22,16 @@
     };
   }
 
-  function create({ container, status, onSelect }) {
+  function create({ container, status, onSelect, onLocationPick }) {
     const L = window.L;
     const unavailable = {
       available: false,
       setStores() {},
       selectStore() {},
-      showStores() {}
+      showStores() {},
+      startPicking() {},
+      stopPicking() {},
+      setDraftLocation() {}
     };
 
     if (!L) {
@@ -43,6 +46,9 @@
     const markersById = new Map();
     const hint = "Drag to explore, use + / − to zoom, or select a store pin. Street View opens nearby imagery when available.";
     let visibleStores = [];
+    let emptyDirectory = false;
+    let picking = false;
+    let draftMarker = null;
     let tileError = false;
     const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
@@ -50,10 +56,14 @@
     });
 
     function updateStatus() {
-      status.textContent = tileError
+      status.textContent = picking
+        ? "Select a point on the map for the store pin, or enter latitude and longitude in the form above."
+        : tileError
         ? "Map imagery could not load. Check your connection or use a store's map and directions links below."
         : !visibleStores.length
-          ? "No store locations match your search. Clear the search to explore all stores."
+          ? emptyDirectory
+            ? "No locations have been added yet. Add a store and an optional map pin to get started."
+            : "No store locations to display. Add a store or clear your search to explore the directory."
           : !markersById.size
             ? "These stores have no map coordinates yet. Use their map or directions links below."
             : hint;
@@ -73,30 +83,32 @@
       }
     }
 
-    function setStores(stores) {
+    function setStores(stores, { empty = false } = {}) {
       visibleStores = stores;
+      emptyDirectory = empty;
       markers.clearLayers();
       markersById.clear();
       stores.filter(hasCoordinates).forEach((store) => {
         const urls = links(store);
         const marker = L.marker(store.coordinates, {
-          title: `${store.name} — approximate area`,
-          alt: `${store.name}, ${store.location}. Approximate location.`
+          title: store.name,
+          alt: `${store.name}, ${store.location}. Submitted store location.`
         });
         marker.bindPopup(`
           <div class="store-map-popup">
             <strong>${escapeHtml(store.name)}</strong>
-            <p>${escapeHtml(store.location)}</p>
-            <small>Approximate area; confirm the shop address before visiting.</small>
+            <p>${escapeHtml([store.location, store.barangay, store.city].filter(Boolean).join(", "))}</p>
+            <small>Submitted location; confirm the shop address before visiting.</small>
             <a href="${escapeHtml(urls.map)}" target="_blank" rel="noopener noreferrer">Open in Google Maps ↗</a>
-            <a href="${escapeHtml(urls.directions)}" target="_blank" rel="noopener noreferrer">Directions to this area ↗</a>
+            <a href="${escapeHtml(urls.directions)}" target="_blank" rel="noopener noreferrer">Directions to this store ↗</a>
             <a href="${escapeHtml(urls.streetView)}" target="_blank" rel="noopener noreferrer">Street View nearby ↗</a>
           </div>`, { maxWidth: 280 });
         marker.on("click", () => onSelect(store.id));
         marker.addTo(markers);
         markersById.set(store.id, marker);
       });
-      showStores();
+      if (draftMarker) map.setView(draftMarker.getLatLng(), map.getZoom(), { animate: false });
+      else showStores();
       updateStatus();
     }
 
@@ -107,7 +119,33 @@
       marker.openPopup();
     }
 
-    return { available: true, setStores, selectStore, showStores };
+    function stopPicking() {
+      picking = false;
+      container.classList.remove("is-picking");
+      updateStatus();
+    }
+
+    function startPicking() {
+      picking = true;
+      container.classList.add("is-picking");
+      updateStatus();
+    }
+
+    function setDraftLocation(coordinates) {
+      if (draftMarker) { draftMarker.remove(); draftMarker = null; }
+      if (!hasCoordinates({ coordinates })) return;
+      draftMarker = L.marker(coordinates, { opacity: 0.6, title: "Unsaved store location", alt: "Unsaved store location" })
+        .bindTooltip("Unsaved store location").addTo(map);
+      map.setView(coordinates, 16, { animate: false });
+    }
+
+    map.on("click", (event) => {
+      if (!picking) return;
+      stopPicking();
+      onLocationPick?.([event.latlng.lat, event.latlng.lng]);
+    });
+
+    return { available: true, setStores, selectStore, showStores, startPicking, stopPicking, setDraftLocation };
   }
 
   window.GUNPLA_STORE_MAP = { create, links, hasCoordinates };

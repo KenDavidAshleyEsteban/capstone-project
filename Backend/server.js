@@ -18,7 +18,7 @@ const PORT = process.env.PORT || 5000;
 
 mongoose.connect(process.env.MONGODB_URI)
   .then(async () => {
-    await Promise.all(['User', 'Product', 'Sale', 'BuildVideo', 'Reservation', 'BuyerReceipt', 'LoyaltyWallet', 'PointClaim', 'RewardRedemption']
+    await Promise.all(['User', 'Product', 'Sale', 'Store', 'BuildVideo', 'Reservation', 'BuyerReceipt', 'LoyaltyWallet', 'PointClaim', 'RewardRedemption']
       .map((model) => require(`./models/${model}`).init()));
     await require('./utils/initializeEvents')();
     console.log(`Connected to MongoDB database: ${mongoose.connection.name}`);

@@ -6,6 +6,7 @@ const catalogOwner = require('../middleware/catalogOwner');
 const Product = require('../models/Product');
 const Sale = require('../models/Sale');
 const { validateSale, today } = require('../utils/saleValidation');
+const deductStock = require('../utils/deductStock');
 
 router.use(auth, catalogOwner);
 const publicSale = (sale) => {
@@ -39,17 +40,25 @@ router.post('/', async (req, res, next) => {
       return res.json(publicSale(existing));
     }
     let saved;
+    let created = true;
     const create = async (transaction) => {
+      // Transaction retries must recognize a committed identical request before
+      // checking stock, including when that request purchased the last item.
+      const repeated = await Sale.findOne({ storeId, requestId: data.requestId }).session(transaction);
+      if (repeated) {
+        if (repeated.fingerprint !== data.fingerprint) throw Object.assign(new Error('This request already saved a different sale. Check sale history before starting another sale.'), { status: 409 });
+        saved = repeated;
+        created = false;
+        return;
+      }
       let product;
       if (data.type === 'product') {
         const identity = mongoose.isObjectIdOrHexString(data.productId) ? { $or: [{ _id: data.productId }, { id: data.productId }] } : { id: data.productId };
         product = await Product.findOne({ ...identity, storeId }).session(transaction);
         if (!product) throw Object.assign(new Error('Product not found in your store.'), { status: 404 });
         if (data.deductStock) {
-          if (product.stock < data.quantity) throw Object.assign(new Error('Not enough stock. Refresh inventory or leave stock unchanged for a previously recorded stock movement.'), { status: 409 });
-          product.stock -= data.quantity;
-          if (!['Pre-order', 'Restock Soon'].includes(product.status)) product.status = product.stock === 0 ? 'Out of Stock' : product.stock <= 5 ? 'Low Stock' : 'Available';
-          await product.save({ session: transaction });
+          product = await deductStock(product, data.quantity, transaction);
+          if (!product) throw Object.assign(new Error('Not enough stock. Refresh inventory or leave stock unchanged for a previously recorded stock movement.'), { status: 409 });
         }
       }
       const name = product?.name || data.name;
@@ -63,12 +72,13 @@ router.post('/', async (req, res, next) => {
         lineItems: [{ productId: product?.id || data.productId, name, grade: product?.grade || '', quantity: data.quantity, unitPrice: data.unitPrice }]
       }], transaction ? { session: transaction } : {});
       saved = sale;
+      created = true;
     };
     if (data.deductStock) {
       session = await mongoose.startSession();
       await session.withTransaction(() => create(session));
     } else await create(null);
-    res.status(201).json(publicSale(saved));
+    res.status(created ? 201 : 200).json(publicSale(saved));
   } catch (error) {
     if (error.code === 11000) {
       const existing = await Sale.findOne({ storeId: String(req.catalogOwner._id), requestId: req.body.requestId });
