@@ -5,6 +5,8 @@ const jwt = require('jsonwebtoken');
 const { randomUUID } = require('node:crypto');
 const User = require('../models/User');
 const Product = require('../models/Product');
+const BuyerReceipt = require('../models/BuyerReceipt');
+const { receiptToken } = require('../utils/receiptToken');
 
 test('buyer commerce requires authentication', async (t) => {
   const emailModule = require.resolve('../utils/sendEmail');
@@ -27,7 +29,7 @@ test('buyer reservations and loyalty stay with their authenticated account', { s
   });
   await mongoose.connect(process.env.TEST_MONGODB_URI, { dbName: database });
   await require('../models/Reservation').init();
-  await require('../models/BuyerReceipt').init();
+  await BuyerReceipt.init();
   await Promise.all([require('../models/LoyaltyWallet').init(), require('../models/PointClaim').init()]);
   await require('../models/RewardRedemption').init();
   await Promise.all([Product.init(), require('../models/Sale').init(), User.init()]);
@@ -66,6 +68,8 @@ test('buyer reservations and loyalty stay with their authenticated account', { s
     assert.equal(mine.reservations.length, 1);
     assert.equal(mine.receipts.length, 0);
     assert.equal(mine.balance, 0);
+    assert.equal((await api(`/buyer/receipts/${created.data.id}/qr`, buyer)).status, 404);
+    assert.equal((await api('/buyer/claims', buyer, 'POST', { token: created.data.id })).status, 400);
     assert.equal((await api('/buyer/summary', otherBuyer)).data.reservations.length, 0);
     assert.equal((await api('/buyer/reservations', buyer, 'POST', { ...request, quantity: 2 })).status, 409);
     assert.equal((await api('/buyer/reservations', buyer, 'POST', reserve({ amount: 1 }))).status, 400);
@@ -103,11 +107,13 @@ test('buyer reservations and loyalty stay with their authenticated account', { s
     assert.equal(sales[0].lineItems[0].quantity, 1);
     const summary = (await api('/buyer/summary', buyer)).data;
     assert.equal(summary.receipts.length, 1);
+    assert.equal(summary.balance, 0);
     completedReceipt = summary.receipts[0];
     assert.equal(completedReceipt.amount, 4000);
     assert.equal(completedReceipt.points, 400);
     assert.equal(completedReceipt.claimed, false);
-    assert.match(completedReceipt.qrToken, /^gh1\./);
+    assert.equal(completedReceipt.qrToken, undefined);
+    assert.equal(completedReceipt.qrNonce, undefined);
     assert.equal((await api('/buyer/summary', otherBuyer)).data.receipts.length, 0);
     assert.equal((await api(`/buyer/reservations/${reservation.id}`, buyer, 'PATCH', { status: 'Cancelled' })).status, 409);
     const cancelled = summary.reservations.find((row) => row.status === 'Cancelled');
@@ -120,12 +126,17 @@ test('buyer reservations and loyalty stay with their authenticated account', { s
     assert.equal((await api(`/buyer/receipts/${completedReceipt.id}/qr`, otherBuyer)).status, 404);
   });
   await t.test('only the receipt buyer can claim its server-calculated points and concurrent scans earn once', async () => {
-    assert.equal((await api('/buyer/claims', otherBuyer, 'POST', { token: completedReceipt.qrToken })).status, 404);
-    const forged = completedReceipt.qrToken.slice(0, -1) + (completedReceipt.qrToken.endsWith('A') ? 'B' : 'A');
+    const receipt = await BuyerReceipt.findOne({ id: completedReceipt.id }).select('+qrNonce').lean();
+    const token = receiptToken(receipt.qrNonce);
+    assert.equal((await api('/buyer/claims', buyer, 'POST', { token: completedReceipt.id })).status, 400);
+    assert.equal((await api('/buyer/claims', otherBuyer, 'POST', { token })).status, 404);
+    const forged = token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A');
     assert.equal((await api('/buyer/claims', buyer, 'POST', { token: forged })).status, 400);
-    assert.equal((await api('/buyer/claims', buyer, 'POST', { token: completedReceipt.qrToken, points: 10000 })).status, 400);
-    const scans = await Promise.all([1, 2, 3].map(() => api('/buyer/claims', buyer, 'POST', { token: completedReceipt.qrToken, requestId: randomUUID() })));
+    assert.equal((await api('/buyer/claims', buyer, 'POST', { token, points: 10000 })).status, 400);
+    const scans = await Promise.all([1, 2, 3].map(() => api('/buyer/claims', buyer, 'POST', { token })));
     assert.ok(scans.every((response) => [200, 201].includes(response.status)));
+    assert.equal(scans.filter((response) => response.status === 201 && response.data.alreadyClaimed === false).length, 1);
+    assert.equal(scans.filter((response) => response.status === 200 && response.data.alreadyClaimed === true).length, 2);
     assert.equal(scans[0].data.balance, 400);
     assert.equal(scans[0].data.transaction.points, 400);
     assert.equal(scans[0].data.transaction.id, scans[1].data.transaction.id);

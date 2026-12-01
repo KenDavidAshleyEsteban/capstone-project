@@ -5,7 +5,7 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Store = require('../models/Store');
 
-test('store directory starts empty, persists buyer details and enforces verified ownership with revision checks', { skip: !process.env.TEST_MONGODB_URI }, async (t) => {
+test('store directory requires seller or admin creation and enforces verified ownership with revision checks', { skip: !process.env.TEST_MONGODB_URI }, async (t) => {
   process.env.JWT_SECRET = 'isolated-store-directory-test-secret';
   let server;
   t.after(async () => {
@@ -15,7 +15,7 @@ test('store directory starts empty, persists buyer details and enforces verified
   });
   await mongoose.connect(process.env.TEST_MONGODB_URI, { dbName: `gunpla_stores_test_${Date.now()}_${process.pid}` });
   await Store.init();
-  const [buyer, other, seller, admin, pending] = await Promise.all(['buyer', 'buyer', 'seller', 'admin', 'buyer'].map((role, i) => User.create({
+  const [buyer, other, seller, admin, pending] = await Promise.all(['buyer', 'buyer', 'seller', 'admin', 'seller'].map((role, i) => User.create({
     username: `Directory ${i}`, email: `directory-${i}@test.invalid`, password: 'fixture-hash', role, isVerified: i !== 4
   })));
   server = require('../app').listen(0, '127.0.0.1');
@@ -42,15 +42,16 @@ test('store directory starts empty, persists buyer details and enforces verified
     assert.match(empty.headers.get('cache-control'), /no-store/);
     assert.equal((await api('', null, 'POST', details)).status, 401);
     assert.equal((await api('', pending, 'POST', details)).status, 403);
-    assert.equal((await api('', buyer, 'POST', { ...details, ownerId: String(other._id) })).status, 400);
-    assert.equal((await api('', buyer, 'POST', { ...details, coordinates: [99, 120] })).status, 400);
+    assert.equal((await api('', buyer, 'POST', details)).status, 403);
+    assert.equal((await api('', buyer, 'POST', details, { role: 'admin' })).status, 403);
+    assert.equal((await api('', seller, 'POST', { ...details, ownerId: String(other._id) })).status, 400);
+    assert.equal((await api('', seller, 'POST', { ...details, coordinates: [99, 120] })).status, 400);
     assert.equal(await Store.countDocuments(), 0);
   });
 
-  await t.test('buyers publish all entered details without changing catalog permissions', async () => {
-    const saved = await api('', buyer, 'POST', details);
-    assert.equal(saved.status, 201);
-    entry = saved.data;
+  await t.test('existing buyer-owned listings remain public and respect ownership', async () => {
+    await Store.create({ ...details, ownerId: buyer._id });
+    [entry] = (await api()).data;
     assert.match(entry.id, /^store-/);
     assert.equal(entry.ownerId, String(buyer._id));
     assert.equal(entry.revision, 0);
@@ -83,13 +84,15 @@ test('store directory starts empty, persists buyer details and enforces verified
     assert.equal((await api(`/${entry.id}`, buyer, 'DELETE', { expectedRevision: 2 })).status, 404);
   });
 
-  await t.test('seller submissions work and demoted admins cannot manage another account entry', async () => {
+  await t.test('sellers and admins can publish and demoted admins lose creation and elevated management', async () => {
     const saved = await api('', seller, 'POST', { ...details, coordinates: null });
     assert.equal(saved.status, 201);
+    assert.equal((await api('', admin, 'POST', { ...details, name: 'Admin listing' })).status, 201);
     await User.updateOne({ _id: admin._id }, { $set: { role: 'buyer' } });
+    assert.equal((await api('', admin, 'POST', details)).status, 403);
     assert.equal((await api(`/${saved.data.id}`, admin, 'DELETE', { expectedRevision: 0 })).status, 403);
     await User.updateOne({ _id: seller._id }, { $set: { isVerified: false } });
     assert.equal((await api(`/${saved.data.id}`, seller, 'PUT', { ...details, expectedRevision: 0 })).status, 403);
-    assert.equal(await Store.countDocuments(), 1);
+    assert.equal(await Store.countDocuments(), 2);
   });
 });

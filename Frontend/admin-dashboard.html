@@ -7,7 +7,6 @@
   <title>Catalog dashboard | Gunpla Hub</title>
   <link rel="stylesheet" href="css/base.css">
   <link rel="stylesheet" href="css/admin-dashboard.css">
-  <link rel="stylesheet" href="css/logo.css" />
   <script src="js/stock-monitor.js" defer></script>
   <script src="js/admin-dashboard.js" defer></script>
 </head>
@@ -17,7 +16,8 @@
   <aside class="sidebar">
     <a class="brand" href="index.html" aria-label="Gunpla Hub home"><b><span>GUNPLA</span> HUB</b><small>Store workspace</small></a>
     <div class="workspace"><span class="workspace-icon" aria-hidden="true">店</span><div><strong id="workspaceName">Catalog management</strong><small id="workspaceRole">Verifying your account…</small></div></div>
-    <nav aria-label="Workspace">
+    <button class="workspace-menu-toggle" id="workspaceMenuToggle" type="button" aria-controls="workspaceNav workspaceProfile" aria-expanded="false">Workspace menu</button>
+    <nav id="workspaceNav" aria-label="Workspace">
       <a href="admin-dashboard.html" class="nav-link active" aria-current="page"><span aria-hidden="true">▦</span> Product catalog</a>
       <a href="seller-dashboard.html" class="nav-link" id="analyticsLink" hidden><span aria-hidden="true">▥</span> Seller analytics</a>
       <a href="video-review.html" class="nav-link" id="videoReviewLink" hidden><span aria-hidden="true">▷</span> Review build videos</a>
@@ -26,7 +26,7 @@
       <a href="discover.html" class="nav-link"><span aria-hidden="true">◇</span> Browse storefront</a>
     </nav>
     <div class="sidebar-note"><span class="note-line"></span><strong>Ready for the next build.</strong><p>Keep your kits, photos, and stock up to date for your local builders.</p></div>
-    <div class="profile"><span id="avatar" class="avatar">GH</span><div><strong id="adminUsername">Your workspace</strong><small id="accountRole">Catalog access</small></div><button id="logoutBtn" class="logout" type="button" aria-label="Sign out" title="Sign out">↪</button></div>
+    <div class="profile" id="workspaceProfile"><span id="avatar" class="avatar">GH</span><div><strong id="adminUsername">Your workspace</strong><small id="accountRole">Catalog access</small></div><button id="logoutBtn" class="logout" type="button" aria-label="Sign out" title="Sign out">↪</button></div>
   </aside>
 
   <div class="page-shell">
@@ -49,7 +49,7 @@
           <label class="filter"><span class="sr-only">Filter by grade</span><select id="gradeFilter"><option value="">All grades</option><option>EG</option><option>HG</option><option>RG</option><option>MG</option><option>PG</option><option>SD</option><option>RE/100</option><option>Other</option></select></label>
           <label class="filter"><span class="sr-only">Filter by stock status</span><select id="statusFilter"><option value="">All availability</option><option>Available</option><option>Low Stock</option><option>Out of Stock</option><option>Pre-order</option><option>Restock Soon</option></select></label>
         </div>
-        <div id="catalogLoading" class="empty-state" role="status"><span class="loading-dot"></span><h3>Loading your catalog…</h3><p>Getting the latest product details.</p></div>
+        <div id="catalogLoading" class="empty-state" role="status"><h3>Loading your catalog…</h3><p>Getting the latest product details.</p></div>
         <div id="emptyState" class="empty-state" hidden><img src="images/product-placeholder.svg" alt="" width="104" height="104"><h3 id="emptyTitle">Make room for the next build.</h3><p id="emptyText">Add your first kit with a photo, price, and stock quantity.</p><button class="button primary" id="emptyAddBtn" type="button">＋ Add your first product</button><button class="button secondary" id="clearFiltersBtn" type="button" hidden>Clear filters</button></div>
         <div id="tableWrap" class="table-wrap" hidden>
           <table><caption class="sr-only">Products and inventory</caption><thead><tr><th scope="col">Product</th><th scope="col">Grade / skill</th><th scope="col">Price</th><th scope="col">Stock</th><th scope="col">Availability</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody id="productRows"></tbody></table>

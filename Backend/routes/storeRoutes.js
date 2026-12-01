@@ -26,6 +26,9 @@ router.get('/', async (req, res, next) => {
 });
 
 router.post('/', auth, account, async (req, res, next) => {
+  if (!['seller', 'admin'].includes(req.storeAccount.role)) {
+    return res.status(403).json({ message: 'Only sellers and admins can add stores.' });
+  }
   try {
     const store = await Store.create({ ...validateStore(req.body), ownerId: req.storeAccount._id });
     res.status(201).json(publicStore(store));

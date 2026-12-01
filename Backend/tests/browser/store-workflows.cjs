@@ -33,9 +33,9 @@ async function main() {
   await Promise.all([User.init(), Store.init()]);
   const password = 'Store-browser-password!';
   const hash = await bcrypt.hash(password, 4);
-  const [buyer, other] = await Promise.all(['owner', 'other'].map(name => User.create({
-    username: `Store Browser ${name}`, email: `store-browser-${name}@test.invalid`,
-    password: hash, role: 'buyer', isVerified: true
+  const [seller, buyer, admin] = await Promise.all(['seller', 'buyer', 'admin'].map(role => User.create({
+    username: `Store Browser ${role}`, email: `store-browser-${role}@test.invalid`,
+    password: hash, role, storeName: role === 'seller' ? 'Browser Seller Shop' : undefined, isVerified: true
   })));
   server = require('../../app').listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
@@ -47,7 +47,7 @@ async function main() {
     });
     return { status: response.status, data: await response.json() };
   };
-  for (const account of [buyer, other]) {
+  for (const account of [seller, buyer, admin]) {
     const login = await api('/auth/login', null, 'POST', { email: account.email, password });
     assert.equal(login.status, 200);
     account.token = login.data.token;
@@ -109,7 +109,7 @@ async function main() {
   };
   const navigate = async page => {
     await call('Page.navigate', { url: `${base}/${page}` });
-    await waitFor(`location.pathname === ${JSON.stringify('/' + page)} && document.readyState === 'complete' && Boolean(document.querySelector('#app > *'))`, page);
+    await waitFor(`location.pathname === ${JSON.stringify('/' + page)} && document.readyState === 'complete' && Boolean(document.querySelector('#app > *, #mainContent'))`, page);
   };
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const fill = values => evaluate(`(() => {
@@ -142,6 +142,34 @@ async function main() {
   await call('Network.setBlockedURLs', { urls: ['*://*.tile.openstreetmap.org/*', '*://tile.openstreetmap.org/*'] });
   await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
 
+  await login(admin);
+  await navigate('admin-dashboard.html');
+  await waitFor(`!document.querySelector('#videoReviewLink').hidden`, 'admin workspace links');
+  for (const width of [320, 390, 768, 1440]) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 640 });
+    const visibleLinks = `Array.from(document.querySelectorAll('.sidebar nav a')).filter(link => link.getClientRects().length)`;
+    if (width <= 820) {
+      assert.equal(await evaluate(`${visibleLinks}.length`), 0, `Workspace menu should start collapsed at ${width}px`);
+      if (width === 320) await screenshot('admin-menu-closed-320');
+      await click('#workspaceMenuToggle');
+      assert.equal(await evaluate(`document.querySelector('#workspaceMenuToggle').getAttribute('aria-expanded')`), 'true');
+      assert.ok(await evaluate(`${visibleLinks}.every(link => { const rect = link.getBoundingClientRect(); return rect.left >= 0 && rect.right <= innerWidth && rect.height >= 44; })`));
+    } else {
+      assert.equal(await evaluate(`document.querySelector('#workspaceMenuToggle').getClientRects().length`), 0);
+    }
+    assert.equal(await evaluate(`${visibleLinks}.length`), 5);
+    assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false);
+    await screenshot(`admin-menu-${width}`);
+    if (width <= 820) {
+      await evaluate(`document.querySelector('#videoReviewLink').focus()`);
+      await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      assert.equal(await evaluate(`${visibleLinks}.length`), 0);
+      assert.equal(await evaluate(`document.activeElement.id`), 'workspaceMenuToggle');
+    }
+  }
+  results.push({ check: 'Admin navigation fits phones and tablets, opens on demand, and stays visible on desktop', passed: true });
+  await logout();
+
   await navigate('store.html');
   await waitFor(`document.querySelector('#storeResults')?.textContent.includes('0')`, 'empty saved directory');
   assert.equal(await evaluate(`document.querySelectorAll('.store-card').length`), 0);
@@ -150,6 +178,29 @@ async function main() {
   results.push({ check: 'Public directory starts empty without hardcoded example shops', passed: true });
 
   await login(buyer);
+  await navigate('store.html');
+  await waitFor(`document.querySelector('#storeResults')?.textContent.includes('0')`, 'empty directory for buyer');
+  assert.equal(await evaluate(`document.querySelectorAll('.store-contribute, #addStoreBtn, [data-store-add]').length`), 0);
+  assert.equal((await api('/stores', buyer.token, 'POST', { name: 'Buyer Shop', location: 'Test Road', city: 'Baguio City' })).status, 403);
+  results.push({ check: 'Buyers can browse the directory and cannot add stores through the page or API', passed: true });
+
+  await Store.create({ name: 'Existing Buyer Shop', location: '1 Test Road', city: 'Baguio City', ownerId: buyer._id });
+  await navigate('store.html');
+  await waitFor(`Boolean(document.querySelector('.store-edit-btn'))`, 'existing buyer listing');
+  await click('.store-edit-btn');
+  await click('#cancelStoreEditor');
+  assert.equal(await evaluate('document.activeElement.id'), 'storeSearch');
+  await click('.store-edit-btn');
+  await fill({ name: 'Updated Buyer Shop' });
+  await evaluate(`document.querySelector('#storeForm').requestSubmit()`);
+  await waitFor(`document.querySelector('.store-card h3')?.textContent === 'Updated Buyer Shop'`, 'updated buyer listing');
+  await click('.store-delete-btn');
+  await click('.store-delete-yes');
+  await waitFor(`document.querySelector('#storeResults')?.textContent.includes('0')`, 'deleted buyer listing');
+  results.push({ check: 'Buyers can still edit and remove their existing store listings', passed: true });
+  await logout();
+
+  await login(seller);
   await navigate('store.html');
   await click('#addStoreBtn');
   await waitFor(`Boolean(document.querySelector('#storeForm'))`, 'store editor');
@@ -176,14 +227,14 @@ async function main() {
   await evaluate(`document.querySelector('#storeForm').requestSubmit()`);
   await waitFor(`document.querySelectorAll('.store-card').length === 1 && document.querySelector('.store-card h3')?.textContent === 'Browser Hobby Shop'`, 'saved store card');
   let saved = (await api('/stores')).data[0];
-  assert.equal(saved.ownerId, String(buyer._id));
+  assert.equal(saved.ownerId, String(seller._id));
   for (const key of ['name', 'location', 'city', 'barangay', 'description', 'contactPhone', 'contactEmail', 'website', 'hours']) assert.equal(saved[key], details[key], `Persisted ${key}`);
   assert.deepEqual(saved.specialties, ['Gunpla', 'Tools']);
   assert.deepEqual(saved.coordinates, [16.412, 120.596]);
   assert.equal(await evaluate(`Boolean(window.storeXss || document.querySelector('.store-card img'))`), false);
   assert.ok(await evaluate(`document.querySelector('.store-card').textContent.includes('<img src=x')`));
   assert.equal(await evaluate(`document.querySelectorAll('#storeMap .leaflet-marker-icon').length`), 1);
-  results.push({ check: 'Buyer form persists full store details and pin; submitted HTML renders as text', passed: true });
+  results.push({ check: 'Seller form persists full store details and pin; submitted HTML renders as text', passed: true });
 
   await navigate('store.html');
   await waitFor(`document.querySelector('.store-card h3')?.textContent === 'Browser Hobby Shop'`, 'store survives page reload');
@@ -232,15 +283,15 @@ async function main() {
   results.push({ check: 'Address-only store saves without fake coordinates and provides navigation', passed: true });
 
   await logout();
-  await login(other);
+  await login(buyer);
   await navigate('store.html');
   await waitFor(`document.querySelectorAll('.store-card').length === 2`, 'public listings for other buyer');
   assert.equal(await evaluate(`document.querySelectorAll('.store-edit-btn,.store-delete-btn').length`), 0);
-  assert.equal((await api(`/stores/${saved.id}`, other.token, 'DELETE', { expectedRevision: saved.revision })).status, 403);
-  results.push({ check: 'Other buyers see listings but cannot edit or delete another account’s stores', passed: true });
+  assert.equal((await api(`/stores/${saved.id}`, buyer.token, 'DELETE', { expectedRevision: saved.revision })).status, 403);
+  results.push({ check: 'Buyers see listings but cannot edit or delete another account’s stores', passed: true });
 
   await logout();
-  await login(buyer);
+  await login(seller);
   await navigate('store.html');
   await waitFor(`document.querySelectorAll('.store-delete-btn').length === 2`, 'owner deletion controls');
   for (let remaining = 2; remaining > 0; remaining--) {

@@ -38,45 +38,18 @@
   height: 100%;
 }
 
-.receipt-token,
-#scanToken {
+.receipt-details small {
   display: block;
-  width: 100%;
-  max-width: 100%;
-  min-height: 84px;
-  padding: 12px;
-  overflow-wrap: anywhere;
-  resize: vertical;
+  margin-bottom: 14px;
+  color: #ced7e3;
 }
 
-.qr-modal details {
-  margin-top: 18px;
+.receipt-qr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
-.qr-modal summary {
-  cursor: pointer;
-  margin-bottom: 12px;
-}
-
-.scan-panel .info-card {
-  display: grid;
-  gap: 18px;
-  min-width: 0;
-}
-
-.scanner video {
-  width: 100%;
-  max-height: 500px;
-  object-fit: contain;
-}
-
-#cameraPlaceholder {
-  max-width: 280px;
-  padding: 20px;
-  text-align: center;
-}
-
-#scanStatus,
 .auth-status,
 #verificationStatus {
   overflow-wrap: anywhere;
@@ -117,9 +90,5 @@
   .receipt-qr {
     width: min(240px, 100%);
     justify-self: center;
-  }
-
-  .scanner {
-    min-height: 260px;
   }
 }

@@ -42,8 +42,7 @@ const publicReservation = (row) => ({
 const publicReceipt = (row) => ({
   id: row.id, reservationId: row.reservationId, storeId: row.storeId, store: row.store,
   date: row.date, amount: row.amount, points: row.points, items: row.items, status: 'Completed',
-  claimed: Boolean(row.claimedAt), claimedAt: row.claimedAt,
-  ...(!row.claimedAt && row.qrNonce ? { qrToken: receiptToken(row.qrNonce) } : {})
+  claimed: Boolean(row.claimedAt), claimedAt: row.claimedAt
 });
 const publicClaim = (row) => ({ id: row.id, receiptId: row.receiptId, points: row.points, store: row.store, date: row.date, type: 'earn' });
 const publicRedemption = (row) => ({ id: row.id, rewardId: row.rewardId, title: row.title, cost: row.cost, store: row.store, status: row.status, date: row.date, code: row.code });
@@ -82,7 +81,7 @@ router.get('/summary', route(async (req, res) => {
   const buyerId = buyer(req);
   const [reservations, receipts, wallet, claims, redemptions] = await Promise.all([
     Reservation.find({ buyerId }).sort({ createdAt: -1 }).lean(),
-    BuyerReceipt.find({ buyerId }).select('+qrNonce').sort({ createdAt: -1 }).lean(),
+    BuyerReceipt.find({ buyerId }).sort({ createdAt: -1 }).lean(),
     LoyaltyWallet.findOne({ buyerId }).lean(),
     PointClaim.find({ buyerId }).sort({ createdAt: -1 }).lean(),
     RewardRedemption.find({ buyerId }).sort({ createdAt: -1 }).lean()
@@ -95,10 +94,11 @@ router.get('/receipts/:id/qr', route(async (req, res) => {
   const receipt = await BuyerReceipt.findOne({ id: req.params.id, buyerId }).select('+qrNonce');
   if (!receipt) throw fail(404, 'Receipt not found.');
   if (receipt.claimedAt) throw fail(409, 'The points from this receipt have already been claimed.');
+  if (!receipt.qrNonce) throw fail(409, 'No QR code is available for this receipt.');
   const qr = qrcode(0, 'M');
   qr.addData(receiptToken(receipt.qrNonce));
   qr.make();
-  res.type('image/svg+xml').send(qr.createSvgTag({ cellSize: 4, margin: 16, scalable: true }));
+  res.type('image/svg+xml').send(qr.createSvgTag({ cellSize: 12 }));
 }));
 router.get('/store/reservations', route(async (req, res) => {
   const storeId = storeOwner(req);
@@ -201,7 +201,10 @@ router.post('/claims', route(async (req, res) => {
     await receipt.save({ session });
     return { receipt, claim, balance: wallet.balance, created: true };
   });
-  res.status(result.created ? 201 : 200).json({ receipt: publicReceipt(result.receipt), transaction: publicClaim(result.claim), balance: result.balance });
+  res.status(result.created ? 201 : 200).json({
+    receipt: publicReceipt(result.receipt), transaction: publicClaim(result.claim), balance: result.balance,
+    alreadyClaimed: !result.created
+  });
 }));
 router.post('/redemptions', route(async (req, res) => {
   const buyerId = buyer(req);

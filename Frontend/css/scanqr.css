@@ -1,71 +1,38 @@
-/* Scan QR page styles */
 .scan-panel {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 22px;
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  width: min(100%, 680px);
 }
 
-.scanner {
-  min-height: 430px;
-  position: relative;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 32px;
-  background: var(--bg);
-  box-shadow: var(--shadow);
+.scan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
-.scan-line {
-  position: absolute;
-  left: 14%;
-  right: 14%;
-  height: 3px;
-  background: linear-gradient(90deg, transparent, var(--orange), transparent);
-  animation: scan 2.4s infinite;
+.scan-panel .scanner {
+  min-height: 0;
+  border-radius: 16px;
 }
 
-@keyframes scan {
-  0%,
-  100% {
-    top: 18%;
-  }
-
-  50% {
-    top: 80%;
-  }
+.scanner video {
+  display: block;
+  width: 100%;
+  max-height: 50vh;
+  object-fit: contain;
 }
 
-.fake-qr {
-  width: 190px;
-  height: 190px;
-  display: grid;
-  grid-template-columns: repeat(9, 1fr);
-  gap: 5px;
-  padding: 16px;
-  border-radius: 20px;
-  background: white;
+#scanFile {
+  display: block;
+  margin-top: 8px;
 }
 
-.fake-qr.large {
-  width: 240px;
-  height: 240px;
+#scanStatus:not(:empty) {
+  margin-bottom: 12px;
+  line-height: 1.5;
 }
 
-.fake-qr i {
-  border-radius: 4px;
-  background: #edf0f4;
-}
-
-.fake-qr i.on {
-  background: #090b11;
-}
-
-.qr-modal {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 22px;
-  align-items: center;
+.scan-panel > a {
+  justify-self: start;
+  text-decoration: underline;
 }

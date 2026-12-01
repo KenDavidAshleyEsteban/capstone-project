@@ -151,14 +151,17 @@ async function main() {
   summary = (await api('/buyer/summary', buyerA.token)).data;
   assert.equal(summary.receipts.length, 1);
   assert.equal(summary.receipts[0].points, 400);
+  assert.equal(summary.receipts[0].qrToken, undefined);
   assert.equal(summary.balance, 0);
-  results.push({ check: 'Seller UI completes pickup and creates one private receipt worth400points', passed: true });
+  results.push({ check: 'Seller completes pickup and creates a private QR receipt worth 400 points', passed: true });
   await logout();
   await login(buyerA);
   await navigate('receipts.html');
   await waitFor(`Boolean(document.querySelector('.view-receipt'))`, 'receipt');
+  assert.equal(await evaluate(`Boolean(document.querySelector('.claim-receipt'))`), false, 'Receipts must require a QR scan to claim points');
   await click('.view-receipt');
   await waitFor(`Boolean(document.querySelector('.receipt-qr img')?.naturalWidth)`, 'real QR image');
+  assert.equal(await evaluate(`Boolean(document.querySelector('#modalClaim, .receipt-token'))`), false);
   for (const width of [1440, 390, 320]) {
     await call('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: width < 640 });
     assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth + 1 || document.querySelector('.modal-card').scrollWidth > document.querySelector('.modal-card').clientWidth + 1`), false, `Populated receipt or QR modal overflow at ${width}px`);
@@ -168,24 +171,64 @@ async function main() {
       fs.writeFileSync(path.join(output, 'receipt-mobile.png'), Buffer.from(screenshot.data, 'base64'));
     }
   }
-  await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
-  const png = await evaluate(`(async () => {
-    const image = document.querySelector('.receipt-qr img');
-    await image.decode();
-    const canvas = document.createElement('canvas'); canvas.width = 500; canvas.height = 500;
-    const context = canvas.getContext('2d'); context.fillStyle = '#fff'; context.fillRect(0,0,500,500); context.drawImage(image,0,0,500,500);
-    return canvas.toDataURL('image/png').split(',')[1];
-  })()`);
+  const imageUrl = await evaluate(`document.querySelector('#saveReceiptQr').href`);
+  assert.ok(imageUrl.startsWith('data:image/png;base64,'), 'The receipt offers a downloadable PNG');
   const qrFile = path.join(output, 'receipt-qr.png');
-  fs.writeFileSync(qrFile, Buffer.from(png, 'base64'));
-  await navigate('scanqr.html');
+  fs.writeFileSync(qrFile, Buffer.from(imageUrl.split(',')[1], 'base64'));
+  const unrelated = require('qrcode-generator')(0, 'M');
+  unrelated.addData('https://example.test/');
+  unrelated.make();
+  const unrelatedFile = path.join(output, 'unrelated-qr.svg');
+  fs.writeFileSync(unrelatedFile, unrelated.createSvgTag({ cellSize: 8 }));
+
+  await click('.receipt-qr-actions a[href="scanqr.html"]');
+  await waitFor(`location.pathname === '/scanqr.html' && Boolean(document.querySelector('#scanFile'))`, 'receipt link to scanner');
+  assert.equal(await evaluate(`Boolean(document.querySelector('#scanToken, #scanTokenForm'))`), false);
+  assert.equal(await evaluate(`document.querySelector('#scanBtn').disabled`), true);
+  await click('#scanBtn');
+  assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 0);
   const document = await call('DOM.getDocument');
   const input = await call('DOM.querySelector', { nodeId: document.root.nodeId, selector: '#scanFile' });
+  await call('DOM.setFileInputFiles', { nodeId: input.nodeId, files: [unrelatedFile] });
+  await waitFor(`document.querySelector('#scanStatus')?.textContent.includes('not a Gunpla Hub receipt')`, 'unrelated QR rejected');
+  assert.equal(await evaluate(`document.querySelector('#scanBtn').disabled`), true);
   await call('DOM.setFileInputFiles', { nodeId: input.nodeId, files: [qrFile] });
-  await waitFor(`Boolean(document.querySelector('#scanToken')?.value)`, 'uploaded QR decoding');
-  assert.equal(await evaluate(`document.querySelector('#scanToken').value`), summary.receipts[0].qrToken);
+  await waitFor(`!document.querySelector('#scanBtn').disabled`, 'saved QR image decodes');
+  assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 0);
   await click('#scanBtn');
-  await waitFor(`document.querySelector('#scanStatus')?.innerText.includes('400 points')`, 'QR claim');
+  await waitFor(`document.querySelector('#scanStatus')?.innerText.includes('400 points added')`, 'QR claim');
+  results.push({ check: 'Only a receipt QR enables Claim; a downloaded QR image awards 400 points', passed: true });
+
+  await evaluate(`navigator.mediaDevices.getUserMedia = async () => {
+    throw new DOMException('Camera permission denied for this test', 'NotAllowedError');
+  }; true`);
+  await click('#cameraStart');
+  await waitFor(`document.querySelector('#scanStatus')?.textContent.includes('Camera access failed')`, 'permission failure guidance');
+  assert.equal(await evaluate(`document.querySelector('#cameraStart').disabled || document.querySelector('#scanFile').disabled`), false);
+  await evaluate(`navigator.mediaDevices.getUserMedia = async () => {
+    const image = new Image();
+    image.src = ${JSON.stringify(imageUrl)};
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = 1280; canvas.height = 720;
+    const context = canvas.getContext('2d');
+    const stream = canvas.captureStream(10);
+    window.testCameraTrack = stream.getVideoTracks()[0];
+    const timer = setInterval(() => {
+      if (window.testCameraTrack.readyState === 'ended') { clearInterval(timer); return; }
+      context.fillStyle = 'white';
+      context.fillRect(0, 0, 1280, 720);
+      context.drawImage(image, 440, 160, 400, 400);
+    }, 100);
+    return stream;
+  }; true`);
+  await click('#cameraStart');
+  await waitFor(`!document.querySelector('#scanBtn').disabled && window.testCameraTrack?.readyState === 'ended'`, 'camera decodes the receipt and releases its track');
+  await click('#scanBtn');
+  await waitFor(`document.querySelector('#scanStatus')?.textContent.includes('already claimed')`, 'repeat scan status');
+  assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 400);
+  results.push({ check: 'Scanner handles denied permission and reads a camera stream; a repeat scan awards no extra points', passed: true });
+
   await navigate('points.html');
   await waitFor(`document.querySelector('.wallet h2')?.textContent === '400 pts'`, 'persisted wallet');
   await navigate('rewards.html');
@@ -194,7 +237,7 @@ async function main() {
   await click('#confirmRedeem');
   await waitFor(`document.querySelector('#modalBody')?.textContent.toLowerCase().includes('reward redeemed')`, 'redemption');
   assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 50);
-  results.push({ check: 'Real QR image upload decodes and claims400points;350point reward leaves50', passed: true });
+  results.push({ check: 'A 350 point reward leaves 50 points in the wallet', passed: true });
 
   await logout();
   await evaluate(`localStorage.setItem('gunpla.receipts.v1',JSON.stringify([{id:'POISON-RECEIPT',points:999999}]));localStorage.setItem('gunpla.transactions.v1',JSON.stringify([{receiptId:'POISON-RECEIPT',points:999999}]));localStorage.setItem('gunpla.redemptions.v1',JSON.stringify([{title:'POISON-REWARD'}]));`);

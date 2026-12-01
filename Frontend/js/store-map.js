@@ -62,8 +62,8 @@
         ? "Map imagery could not load. Check your connection or use a store's map and directions links below."
         : !visibleStores.length
           ? emptyDirectory
-            ? "No locations have been added yet. Add a store and an optional map pin to get started."
-            : "No store locations to display. Add a store or clear your search to explore the directory."
+            ? "No store locations have been added yet."
+            : "No store locations to display."
           : !markersById.size
             ? "These stores have no map coordinates yet. Use their map or directions links below."
             : hint;

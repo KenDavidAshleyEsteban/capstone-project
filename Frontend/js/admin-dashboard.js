@@ -331,6 +331,16 @@
     }
   }
 
+  const menuToggle = $('workspaceMenuToggle');
+  menuToggle.addEventListener('click', () => {
+    menuToggle.setAttribute('aria-expanded', String(menuToggle.getAttribute('aria-expanded') === 'false'));
+  });
+  menuToggle.closest('.sidebar').addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || menuToggle.getAttribute('aria-expanded') !== 'true' || !menuToggle.getClientRects().length) return;
+    menuToggle.setAttribute('aria-expanded', 'false');
+    menuToggle.focus();
+  });
+
   $('logoutBtn').addEventListener('click', () => {
     if (saving || (dirty && !window.confirm('Discard unsaved changes and sign out?'))) return;
     [ACCOUNT_KEY, 'token', 'role', 'username'].forEach((key) => localStorage.removeItem(key));

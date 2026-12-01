@@ -20,6 +20,12 @@
   color: var(--muted);
 }
 
+@media (min-width: 641px) {
+  .receipt-toolbar {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 230px) auto;
+  }
+}
+
 .receipt-icon {
   width: 68px;
   height: 72px;

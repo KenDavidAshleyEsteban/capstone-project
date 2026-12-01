@@ -21,13 +21,14 @@
     let loading = true;
     let loadError = "";
     let loadVersion = 0;
+    const canAdd = ["seller", "admin"].includes(account?.role);
     const canManage = (store) => account && (account.id === store.ownerId || account.role === "admin");
 
     container.innerHTML = `
-      <section class="info-card store-contribute" aria-labelledby="storeContributeTitle">
+      ${canAdd ? `<section class="info-card store-contribute" aria-labelledby="storeContributeTitle">
         <div><h2 id="storeContributeTitle">Add a store to the map</h2><p>Share a local hobby store with other builders. Enter its details and address, then add a map pin if you know the location.</p></div>
-        ${account ? '<button type="button" class="primary-btn" id="addStoreBtn" aria-controls="storeEditor" aria-expanded="false">Add a store</button>' : '<a class="primary-btn" href="login.html">Sign in to add a store</a>'}
-      </section>
+        <button type="button" class="primary-btn" id="addStoreBtn" aria-controls="storeEditor" aria-expanded="false">Add a store</button>
+      </section>` : ""}
       <section id="storeEditor" class="info-card store-editor" aria-labelledby="storeEditorTitle" hidden></section>
       <p id="storeActionStatus" class="store-action-status" role="status" aria-live="polite"></p>
       <section class="toolbar single" aria-label="Find stores">
@@ -137,7 +138,7 @@
       else if (loadError) list.innerHTML = `<div class="empty store-empty" role="alert"><h3>Unable to load stores</h3><p>${escape(loadError)}</p><button type="button" class="ghost-btn" id="retryStores">Try again</button></div>`;
       else list.innerHTML = visible.map(card).join("") || (query
         ? '<div class="empty store-empty"><h3>No stores match your search</h3><p>Try another name, address, city, or specialty.</p><button type="button" class="ghost-btn" id="clearStoreSearch">Clear search</button></div>'
-        : `<div class="empty store-empty"><h3>No stores added yet</h3><p>Be the first to share a store and its location with the community.</p>${account ? '<button type="button" class="primary-btn" data-store-add>Add the first store</button>' : '<a class="primary-btn" href="login.html">Sign in to add a store</a>'}</div>`);
+        : `<div class="empty store-empty"><h3>No stores added yet</h3>${canAdd ? '<button type="button" class="primary-btn" data-store-add>Add the first store</button>' : ""}</div>`);
       map.setStores(visible, { empty: !stores.length && !loading && !loadError });
       if (selectedId) selectStore(selectedId);
     }
@@ -166,6 +167,10 @@
       find("#addStoreBtn")?.setAttribute("aria-expanded", "false");
     }
 
+    function focusDirectory() {
+      (find("#addStoreBtn") || find("#storeSearch")).focus({ preventScroll: true });
+    }
+
     function validateCoordinates() {
       const form = find("#storeForm");
       const latitude = form.elements.latitude;
@@ -177,7 +182,7 @@
     }
 
     function openEditor(store = null) {
-      if (!account || busy) return;
+      if (busy || !(store ? canManage(store) : canAdd)) return;
       editing = store;
       map.stopPicking();
       map.setDraftLocation(store?.coordinates || null);
@@ -209,10 +214,10 @@
           <p id="storeEditorStatus" class="store-action-status" role="status" aria-live="polite"></p>
         </form>`;
       editor.hidden = false;
-      find("#addStoreBtn").setAttribute("aria-expanded", "true");
+      find("#addStoreBtn")?.setAttribute("aria-expanded", "true");
       actionStatus.textContent = "";
       const form = find("#storeForm");
-      find("#cancelStoreEditor").addEventListener("click", () => { closeEditor(); find("#addStoreBtn").focus(); });
+      find("#cancelStoreEditor").addEventListener("click", () => { closeEditor(); focusDirectory(); });
       ["latitude", "longitude"].forEach((name) => {
         form.elements[name].addEventListener("input", validateCoordinates);
         form.elements[name].addEventListener("change", () => {
@@ -279,7 +284,7 @@
         busy = false;
         controls.forEach((control, index) => { control.disabled = disabled[index]; });
         draw();
-        if (editor.hidden) find("#addStoreBtn").focus({ preventScroll: true });
+        if (editor.hidden) focusDirectory();
       }
     }
 
@@ -317,7 +322,7 @@
           if (editing?.id === store.id) closeEditor();
           actionStatus.textContent = "Store removed from the directory.";
         } catch (error) { actionStatus.textContent = error.message; }
-        finally { busy = false; draw(); find("#addStoreBtn").focus({ preventScroll: true }); }
+        finally { busy = false; draw(); focusDirectory(); }
       }
     });
     find("#storeSearch").addEventListener("input", draw);

@@ -42,7 +42,6 @@
   let drawPublicProducts;
   let buyerSnapshot = null;
   let stopScanner = () => {};
-  let receiptQrUrl = null;
   let modalRevision = 0;
   const reservationRequests = new Map();
   const sellerRevenueSettings = { period: "daily", days: 28 };
@@ -287,7 +286,6 @@
   function shell(content) {
     modalRevision += 1;
     stopScanner();
-    if (receiptQrUrl) { URL.revokeObjectURL(receiptQrUrl); receiptQrUrl = null; }
     activeStockMonitor?.stop();
     activeStockMonitor = null;
     app.innerHTML = `
@@ -362,7 +360,6 @@
 
   function closeModal() {
     modalRevision += 1;
-    if (receiptQrUrl) { URL.revokeObjectURL(receiptQrUrl); receiptQrUrl = null; }
     byId("modal")?.classList.remove("show");
     byId("modal")?.setAttribute("aria-hidden", "true");
   }
@@ -536,20 +533,6 @@
         </div>
       </article>
     `;
-  }
-
-  async function claimReceipt(receiptId, button) {
-    if (!requireActionAccess(["buyer"], "claim points")) return;
-    const receipt = getReceipts().find((item) => item.id === receiptId);
-    if (!receipt?.qrToken || receipt.claimed) return;
-    if (button) button.disabled = true;
-    try {
-      const result = await buyerClient().claim(receipt.qrToken, window.GUNPLA_BUYER.requestId());
-      await renderReceipts();
-      openModal(`<h2>Points claimed</h2><p>${escapeHtml(result.receipt.points)} points added. Your balance is ${escapeHtml(result.balance)} points.</p><a class="primary-btn" href="points.html">View points</a>`);
-    } catch (error) {
-      if (error.code !== "ACCOUNT_CHANGED") openModal(`<h2>Unable to claim receipt</h2><p>${escapeHtml(error.message)}</p>`);
-    } finally { if (button?.isConnected) button.disabled = false; }
   }
 
   async function reserveProduct(product, button) {
@@ -869,14 +852,14 @@
 
   async function renderReceipts() {
     if (!requirePageAccess(["buyer"])) return;
-    shell(`${titleBlock("Your purchases", "Reservations and digital receipts", "Track pickup reservations. Completed purchases receive a receipt with a one-time points claim.")}<div id="buyerLoading" class="empty" role="status">Loading your purchases…</div>`);
+    shell(`${titleBlock("Your purchases", "Reservations and digital receipts", "After the store completes your pickup, scan the QR on your receipt to claim points.")}<div id="buyerLoading" class="empty" role="status">Loading your purchases…</div>`);
     let summary;
     try { summary = await loadBuyerSummary(); }
     catch (error) { showBuyerLoadError(error, renderReceipts); return; }
     byId("buyerLoading").outerHTML = `
       <section class="buyer-reservations" aria-labelledby="reservationsTitle"><h2 id="reservationsTitle">Your reservations</h2><div class="receipt-list">${summary.reservations.map((item) => `<article class="receipt-card reservation-card"><div><span class="pill">${escapeHtml(item.status)}</span><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.store)} · ${money(item.amount)} · ${item.quantity} item(s)</p><small>${escapeHtml(item.id)} · ${new Date(item.createdAt).toLocaleDateString()}</small></div>${item.status === "Reserved" ? `<button class="ghost-btn cancel-reservation" data-id="${escapeHtml(item.id)}" type="button">Cancel reservation</button>` : ""}</article>`).join("") || `<div class="empty">No reservations yet. <a href="discover.html">Discover kits</a></div>`}</div></section>
       <h2>Completed purchase receipts</h2>
-      <section class="toolbar"><input id="receiptSearch" aria-label="Search receipts" placeholder="Search receipt or store"><select id="receiptFilter" aria-label="Filter receipts"><option value="all">All receipts</option><option value="ready">Ready</option><option value="claimed">Claimed</option></select></section>
+      <section class="toolbar receipt-toolbar"><input id="receiptSearch" aria-label="Search receipts" placeholder="Search receipt or store"><select id="receiptFilter" aria-label="Filter receipts"><option value="all">All receipts</option><option value="ready">Ready to scan</option><option value="claimed">Claimed</option></select><button class="ghost-btn" id="refreshReceipts" type="button">Refresh receipts</button></section>
       <section class="receipt-list" id="receipts"></section>`;
 
     const draw = () => {
@@ -888,9 +871,8 @@
       });
       byId("receipts").innerHTML = items.map((receipt) => {
         const isClaimed = receipt.claimed;
-        return `<article class="receipt-card"><div class="receipt-icon">QR</div><div><span class="pill ${isClaimed ? "" : "green"}">${isClaimed ? "Claimed" : "Ready"}</span>      <h3>${escapeHtml(receipt.id)}</h3><p>${escapeHtml(receipt.store)} · ${escapeHtml(receipt.items)}</p><small>${escapeHtml(receipt.date)} · ${money(receipt.amount)} · ${receipt.points} pts</small></div><div class="button-stack"><button class="ghost-btn view-receipt" data-id="${escapeHtml(receipt.id)}">View</button><button class="primary-btn claim-receipt" data-id="${escapeHtml(receipt.id)}" ${isClaimed ? "disabled" : ""}>Claim</button></div></article>`;
+        return `<article class="receipt-card"><div class="receipt-icon" aria-hidden="true">QR</div><div><span class="pill ${isClaimed ? "" : "green"}">${isClaimed ? "Claimed" : "Ready to scan"}</span><h3>${escapeHtml(receipt.id)}</h3><p>${escapeHtml(receipt.store)} · ${escapeHtml(receipt.items)}</p><small>${escapeHtml(receipt.date)} · ${money(receipt.amount)} · ${receipt.points} pts</small></div><button class="${isClaimed ? "ghost-btn" : "primary-btn"} view-receipt" type="button" data-id="${escapeHtml(receipt.id)}">${isClaimed ? "View receipt" : "View QR"}</button></article>`;
       }).join("") || `<div class="empty">No receipts found.</div>`;
-      document.querySelectorAll(".claim-receipt").forEach((button) => button.addEventListener("click", () => claimReceipt(button.dataset.id, button)));
       document.querySelectorAll(".view-receipt").forEach((button) => button.addEventListener("click", () => showReceipt(button.dataset.id)));
     };
 
@@ -903,6 +885,7 @@
       });
     }));
     ["receiptSearch", "receiptFilter"].forEach((id) => byId(id).addEventListener("input", draw));
+    byId("refreshReceipts").addEventListener("click", renderReceipts);
     draw();
   }
 
@@ -917,146 +900,204 @@
   async function showReceipt(id) {
     const receipt = getReceipts().find((item) => item.id === id);
     if (!receipt) return;
-    let qr = "";
-    const revision = openModal(`<p role="status">Loading receipt QR…</p>`);
+    const revision = openModal(`<div${receipt.claimed ? "" : ' class="qr-modal"'}>
+      ${receipt.claimed ? "" : '<div id="receiptQr"><p role="status">Loading receipt QR…</p></div>'}
+      <div class="receipt-details"><h2>${receipt.claimed ? "Purchase receipt" : "Receipt QR"}</h2>
+        <p>${escapeHtml(receipt.store)} · ${escapeHtml(receipt.items)}<br><b>${money(receipt.amount)}</b> · ${receipt.points} pts</p>
+        <small>${escapeHtml(receipt.id)}</small>
+        ${receipt.claimed ? "<p>Points already claimed.</p>" : `<div id="receiptQrActions" hidden><p>Scan this code with another device, or save it and upload it on this device.</p><div class="receipt-qr-actions"><a id="saveReceiptQr" class="primary-btn" download="${escapeHtml(receipt.id)}.png">Save QR image</a><a class="ghost-btn" href="scanqr.html">Open scanner</a></div></div>`}
+      </div></div>`);
+    if (receipt.claimed) return;
     try {
-      if (receipt.qrToken && !receipt.claimed) {
-        const image = await buyerClient().receiptQr(receipt.id);
-        if (revision !== modalRevision || !byId("modal")?.classList.contains("show")) return;
-        if (receiptQrUrl) URL.revokeObjectURL(receiptQrUrl);
-        receiptQrUrl = URL.createObjectURL(image);
-        qr = `<div class="receipt-qr"><img src="${receiptQrUrl}" alt="Receipt claim QR code"></div>`;
-      }
+      const url = await buyerClient().receiptQr(receipt.id);
+      if (revision !== modalRevision) return;
+      const image = new Image();
+      image.src = url;
+      image.alt = "QR code for claiming points from this receipt";
+      const qr = byId("receiptQr");
+      qr.classList.add("receipt-qr");
+      qr.replaceChildren(image);
+      byId("saveReceiptQr").href = url;
+      byId("receiptQrActions").hidden = false;
     } catch (error) {
-      if (error.code === "ACCOUNT_CHANGED") return;
-      qr = `<p role="alert">${escapeHtml(error.message)}</p>`;
+      if (revision !== modalRevision || error.code === "ACCOUNT_CHANGED") return;
+      byId("receiptQr").innerHTML = `<p role="alert">${escapeHtml(error.message)}</p>`;
     }
-    if (revision !== modalRevision) return;
-    openModal(`<div class="qr-modal">${qr}<div><h2>${escapeHtml(receipt.id)}</h2><p>${escapeHtml(receipt.store)}</p><p>${escapeHtml(receipt.items)}</p><p><b>${money(receipt.amount)}</b> · ${receipt.points} pts</p>${receipt.claimed ? `<p>Points already claimed.</p>` : `<button class="primary-btn" id="modalClaim" type="button">Claim points</button>${receipt.qrToken ? `<details><summary>Receipt claim token</summary><p>Use this token on Scan QR if your camera is unavailable.</p><textarea class="receipt-token" readonly aria-label="Receipt claim token">${escapeHtml(receipt.qrToken)}</textarea></details>` : ""}`}</div></div>`);
-    byId("modalClaim")?.addEventListener("click", (event) => claimReceipt(receipt.id, event.target));
   }
 
   function renderScan() {
     if (!requirePageAccess(["buyer"])) return;
 
-    shell(`${titleBlock("QR scanner", "Scan your completed purchase receipt", "Use your camera or upload a QR image. Only your own receipt can add points, once.")}<section class="scan-panel"><div class="scanner"><video id="scanVideo" playsinline muted hidden aria-label="Receipt QR camera preview"></video><p id="cameraPlaceholder">Start your camera to scan a receipt QR.</p><canvas id="scanCanvas" hidden></canvas></div><div class="info-card dark"><h2>Scan receipt QR</h2><div class="button-stack"><button class="primary-btn" id="cameraStart" type="button">Start camera</button><button class="ghost-btn" id="cameraStop" type="button" hidden>Stop camera</button></div><label>Upload QR image<input id="scanFile" type="file" accept="image/*"></label><p id="scanStatus" role="status" aria-live="polite"></p><form id="scanTokenForm"><label>Receipt claim token<textarea required id="scanToken" placeholder="Paste the token from your receipt" rows="3"></textarea></label><button class="primary-btn" id="scanBtn" type="submit">Claim receipt points</button></form><p>Camera access requires HTTPS or localhost. If access is unavailable, upload a QR image or enter the claim token from your receipt.</p></div></section>`);
+    shell(`${titleBlock("QR scanner", "Scan your receipt to claim points", "Scan the QR from a completed pickup with your camera or upload the saved QR image.")}
+      <section class="info-card dark scan-panel" aria-label="Receipt scanner">
+        <div class="scan-actions"><button class="ghost-btn" id="cameraStart" type="button">Start camera</button><button class="ghost-btn" id="cameraStop" type="button" hidden>Stop camera</button></div>
+        <div class="scanner" id="cameraPreview" hidden><video id="scanVideo" playsinline muted aria-label="Receipt QR camera preview"></video></div>
+        <label for="scanFile">Upload QR image<input id="scanFile" type="file" accept="image/*"></label>
+        <div><p id="scanStatus" role="status"></p>
+          <div class="scan-actions"><button class="primary-btn" id="scanBtn" type="button" disabled>Claim receipt points</button><a class="ghost-btn" id="scanPoints" href="points.html" hidden>View points</a></div></div>
+        <a href="receipts.html">Find your receipt QR</a>
+      </section>`);
     bindReceiptScanner();
   }
 
   function bindReceiptScanner() {
     const video = byId("scanVideo");
-    const canvas = byId("scanCanvas");
+    const preview = byId("cameraPreview");
     const status = byId("scanStatus");
-    const token = byId("scanToken");
     const start = byId("cameraStart");
     const stop = byId("cameraStop");
-    const form = byId("scanTokenForm");
+    const fileInput = byId("scanFile");
+    const claim = byId("scanBtn");
+    const pointsLink = byId("scanPoints");
     const owner = currentAccount();
+    const { createQrReader, decodeImage } = window.GUNPLA_BUYER;
+    const readQr = createQrReader();
+    const wrongCode = "That code is not a Gunpla Hub receipt QR.";
     let stream = null;
     let frame = null;
     let generation = 0;
     let lastScan = 0;
-    const active = () => form.isConnected && currentAccount()?.token === owner.token;
+    let scannedToken = "";
+    const active = () => claim.isConnected && currentAccount()?.token === owner.token;
+    const clearScan = () => {
+      scannedToken = "";
+      claim.disabled = true;
+      pointsLink.hidden = true;
+    };
     const stopCamera = () => {
       generation += 1;
-      if (frame) cancelAnimationFrame(frame);
+      if (frame !== null) cancelAnimationFrame(frame);
       frame = null;
       stream?.getTracks().forEach((track) => track.stop());
       stream = null;
       video.srcObject = null;
-      video.hidden = true;
+      preview.hidden = true;
       start.disabled = false;
       stop.hidden = true;
-      byId("cameraPlaceholder")?.removeAttribute("hidden");
     };
-    const onVisibility = () => { if (document.hidden) stopCamera(); };
-    const onPageHide = () => stopCamera();
+    const pauseCamera = () => {
+      if (stop.hidden) return;
+      stopCamera();
+      status.textContent = "Camera paused. Start it again or upload your QR image.";
+    };
+    const onVisibility = () => { if (document.hidden) pauseCamera(); };
     document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pagehide", pauseCamera);
     stopScanner = () => {
       stopCamera();
+      clearScan();
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pagehide", pauseCamera);
       stopScanner = () => {};
     };
     const found = (value) => {
-      if (!active()) return;
+      if (!/^gh1\.[\w-]{43}\.[\w-]{43}$/.test(value)) return false;
       stopCamera();
-      token.value = value;
-      delete form.dataset.requestId;
-      status.textContent = "QR code read. Select Claim receipt points to validate it with your account.";
-      byId("scanBtn").focus();
+      scannedToken = value;
+      claim.disabled = false;
+      status.textContent = "Receipt QR read. Select Claim receipt points.";
+      claim.focus();
+      return true;
     };
     function scan(time) {
-      if (!active() || !stream) return;
-      if (video.readyState >= 2 && time - lastScan > 180) {
+      if (!stream) return;
+      if (video.readyState >= 2 && time - lastScan >= 180) {
+        if (!active()) { stopCamera(); return; }
         lastScan = time;
-        const scale = Math.min(1, 1000 / Math.max(video.videoWidth, video.videoHeight));
-        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-        const context = canvas.getContext("2d", { willReadFrequently: true });
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-        const result = window.jsQR(pixels.data, pixels.width, pixels.height, { inversionAttempts: "attemptBoth" });
-        if (result?.data) { found(result.data); return; }
+        try {
+          const value = readQr(video, video.videoWidth, video.videoHeight, 1000);
+          if (value) {
+            if (found(value)) return;
+            const hint = `${wrongCode} Keep your receipt QR in view.`;
+            if (status.textContent !== hint) status.textContent = hint;
+          }
+        } catch (error) {
+          stopCamera();
+          status.textContent = error.message;
+          return;
+        }
       }
       frame = requestAnimationFrame(scan);
     }
     start.addEventListener("click", async () => {
-      if (!navigator.mediaDevices?.getUserMedia || typeof window.jsQR !== "function") {
-        status.textContent = "Camera scanning is unavailable. Upload a QR image or paste your receipt claim token.";
+      if (!active()) return;
+      if (!navigator.mediaDevices?.getUserMedia) {
+        status.textContent = window.isSecureContext ? "Camera access is unavailable. Upload a saved receipt QR image." : "Camera access requires HTTPS or localhost. Upload a saved receipt QR image.";
         return;
       }
+      if (typeof window.jsQR !== "function") {
+        status.textContent = "QR reader unavailable. Reload the page to try again.";
+        return;
+      }
+      clearScan();
       const attempt = ++generation;
       start.disabled = true;
+      stop.hidden = false;
       status.textContent = "Waiting for camera permission…";
       try {
-        const camera = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+        const camera = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
         if (!active() || attempt !== generation) { camera.getTracks().forEach((track) => track.stop()); return; }
         stream = camera;
+        camera.getVideoTracks()[0]?.addEventListener("ended", () => {
+          if (stream !== camera) return;
+          stopCamera();
+          status.textContent = "Camera disconnected. Start it again or upload your QR image.";
+        }, { once: true });
         video.srcObject = camera;
-        video.hidden = false;
-        stop.hidden = false;
-        byId("cameraPlaceholder").hidden = true;
+        preview.hidden = false;
         await video.play();
         if (!active() || attempt !== generation) return;
         status.textContent = "Point the camera at your receipt QR code.";
+        lastScan = 0;
         frame = requestAnimationFrame(scan);
       } catch {
         if (!active() || attempt !== generation) return;
         stopCamera();
-        status.textContent = "Camera access failed or was denied. Upload a QR image or paste your receipt claim token below.";
+        status.textContent = "Camera access failed. Allow camera access or upload your QR image.";
       }
     });
     stop.addEventListener("click", () => { stopCamera(); status.textContent = "Camera stopped."; });
-    byId("scanFile").addEventListener("change", async (event) => {
-      const file = event.target.files[0];
-      if (!file) return;
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files[0];
+      if (!file || !active()) return;
+      fileInput.value = "";
       stopCamera();
+      clearScan();
+      const attempt = generation;
       status.textContent = "Reading QR image…";
-      try { const value = await window.GUNPLA_BUYER.decodeImage(file); found(value); }
-      catch (error) { if (active()) status.textContent = error.message; }
-      finally { if (active()) event.target.value = ""; }
+      try {
+        const value = await decodeImage(file, readQr);
+        if (active() && attempt === generation && !found(value)) status.textContent = wrongCode;
+      } catch (error) {
+        if (active() && attempt === generation) status.textContent = error.message;
+      }
     });
-    token.addEventListener("input", () => { delete form.dataset.requestId; });
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const button = byId("scanBtn");
-      if (button.disabled) return;
-      button.disabled = true;
-      form.dataset.requestId ||= window.GUNPLA_BUYER.requestId();
+    claim.addEventListener("click", async () => {
+      if (!active() || claim.disabled || !scannedToken) return;
+      claim.disabled = true;
+      start.disabled = true;
+      fileInput.disabled = true;
       status.textContent = "Validating your receipt…";
       try {
-        const result = await buyerClient().claim(token.value.trim(), form.dataset.requestId);
+        const result = await buyerClient().claim(scannedToken);
         if (!active()) return;
-        stopCamera();
-        token.value = "";
-        delete form.dataset.requestId;
-        status.textContent = `Receipt claimed. Your balance is ${result.balance} points.`;
-        openModal(`<h2>Points claimed</h2><p>Your receipt was validated and your balance is ${escapeHtml(result.balance)} points.</p><a class="primary-btn" href="points.html">View points</a>`);
+        clearScan();
+        status.textContent = result.alreadyClaimed
+          ? `This receipt was already claimed. Your balance is ${result.balance} points.`
+          : `${result.transaction.points} points added. Your balance is ${result.balance} points.`;
+        pointsLink.hidden = false;
       } catch (error) {
-        if (active()) status.textContent = error.message;
-      } finally { if (active()) button.disabled = false; }
+        if (active()) {
+          if ([400, 404, 409].includes(error.status)) clearScan();
+          status.textContent = error.message;
+        }
+      } finally {
+        if (active()) {
+          start.disabled = false;
+          fileInput.disabled = false;
+          claim.disabled = !scannedToken;
+        }
+      }
     });
   }
 
@@ -1523,7 +1564,7 @@
         confirm.disabled = true;
         try {
           await buyerClient().updateReservation(reservation.id, button.dataset.status);
-          await renderSeller(complete ? "Pickup completed. The buyer can now view their receipt and claim points." : "Reservation cancelled. Stock has been restored.");
+          await renderSeller(complete ? "Pickup completed. The buyer can now scan the QR on their receipt to claim points." : "Reservation cancelled. Stock has been restored.");
         } catch (error) {
           if (error.code !== "ACCOUNT_CHANGED") {
             let notice = byId("reservationUpdateError");
