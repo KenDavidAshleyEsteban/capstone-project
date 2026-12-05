@@ -37,6 +37,7 @@
 #guideUploadProgress[hidden] { display: none; }
 .build-video-preview { display: grid; place-items: center; min-height: 180px; padding: 12px; border: 1px solid var(--line); border-radius: 18px; background: #05070b; }
 .build-video-preview video { display: block; width: 100%; }
+.build-video-preview button[hidden] { display: none; }
 .video-review-form { display: grid; gap: 12px; margin-top: 16px; }
 .video-review-form label { display: grid; gap: 8px; }
 .video-review-form .hero-actions { margin-top: 0; }

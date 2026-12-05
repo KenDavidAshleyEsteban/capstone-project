@@ -21,6 +21,7 @@
     let loading = true;
     let loadError = "";
     let loadVersion = 0;
+    let permissionVersion = 0;
     let permissions = null;
     const canManage = (store) => permissions && (account.id === store.ownerId || permissions.canManageAll);
 
@@ -87,20 +88,43 @@
     }
 
     function setPermissions(nextPermissions) {
+      if (permissions?.canAdd === nextPermissions?.canAdd && permissions?.canManageAll === nextPermissions?.canManageAll) return false;
       permissions = nextPermissions;
       const contribution = find(".store-contribute");
+      const active = document.activeElement;
+      const editorRevoked = !editor.hidden && !(editing ? canManage(editing) : permissions?.canAdd);
+      const restoreFocus = (editorRevoked && editor.contains(active)) ||
+        (!permissions?.canAdd && (contribution?.contains(active) || active?.matches("[data-store-add]")));
+      if (editorRevoked) closeEditor();
       if (!permissions?.canAdd) contribution?.remove();
       else if (!contribution) editor.insertAdjacentHTML("beforebegin", `
         <section class="info-card store-contribute" aria-labelledby="storeContributeTitle">
           <div><h2 id="storeContributeTitle">Add a store to the map</h2><p>Share a local hobby store with other builders. Enter its details and address, then add a map pin if you know the location.</p></div>
           <button type="button" class="primary-btn" id="addStoreBtn" aria-controls="storeEditor" aria-expanded="false">Add a store</button>
         </section>`);
+      if (restoreFocus) focusDirectory();
+      return true;
     }
 
-    async function loadPermissions(version) {
-      if (!account) return;
-      const allowed = await request("/permissions").catch(() => null);
-      if (version === loadVersion && container.isConnected && getAccount()?.token === account.token) setPermissions(allowed);
+    async function loadPermissions() {
+      if (!account) return false;
+      const version = ++permissionVersion;
+      let allowed = null;
+      try {
+        allowed = await request("/permissions");
+      } catch (error) {
+        if (![401, 403].includes(error.status)) return false;
+      }
+      if (version !== permissionVersion || !container.isConnected || getAccount()?.token !== account.token) return false;
+      return setPermissions(allowed);
+    }
+
+    async function refreshPermissionsOnFocus() {
+      if (!container.isConnected) {
+        window.removeEventListener("focus", refreshPermissionsOnFocus);
+        return;
+      }
+      if (await loadPermissions()) draw();
     }
 
     function selectStore(id, moveToMap = false) {
@@ -164,7 +188,7 @@
       loadError = "";
       draw();
       try {
-        const [loaded] = await Promise.all([request(), loadPermissions(version)]);
+        const [loaded] = await Promise.all([request(), loadPermissions()]);
         if (version === loadVersion) stores = loaded;
       } catch {
         if (version === loadVersion) loadError = "Check your connection, make sure the server is running, and try again.";
@@ -291,8 +315,8 @@
         actionStatus.textContent = id ? "Store details updated." : "Store added to the directory.";
       } catch (error) {
         if (!id && [401, 403].includes(error.status)) {
+          permissionVersion++;
           setPermissions(null);
-          closeEditor();
           actionStatus.textContent = error.message;
           return;
         }
@@ -352,6 +376,7 @@
       find("#storeSearch").value = "";
       draw();
     });
+    if (account) window.addEventListener("focus", refreshPermissionsOnFocus);
     load();
   }
 

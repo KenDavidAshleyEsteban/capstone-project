@@ -2,18 +2,17 @@
   'use strict';
   const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
   const statuses = { 'awaiting-upload': 'Waiting for file', uploading: 'Uploading', pending: 'Pending admin review', approved: 'Approved', rejected: 'Rejected', failed: 'Upload failed', removed: 'Withdrawn' };
-  const objectUrls = new Set();
-  const releasePreviews = () => { objectUrls.forEach((url) => URL.revokeObjectURL(url)); objectUrls.clear(); };
-  window.addEventListener('pagehide', releasePreviews);
   const date = (value) => new Date(value).toLocaleString('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'medium', timeStyle: 'short' });
+  const privatePreviews = new Map();
+  window.addEventListener('pagehide', () => privatePreviews.forEach((url, video) => unloadVideo(video)));
 
   function client(api, account) {
-    return async (path, options = {}) => {
+    return async (path, { preview, ...options } = {}) => {
       const response = await fetch(`${api}/build-videos${path}`, {
-        ...options, cache: 'no-store', signal: AbortSignal.timeout(options.preview ? 300000 : 20000),
+        ...options, cache: 'no-store', signal: AbortSignal.timeout(preview ? 300000 : 20000),
         headers: { ...(account?.token ? { Authorization: `Bearer ${account.token}` } : {}), ...(options.body ? { 'Content-Type': 'application/json' } : {}) }
       });
-      if (options.preview && response.ok) return response.blob();
+      if (preview && response.ok) return response.blob();
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.message || 'Unable to load videos. Please try again.');
       return data;
@@ -23,7 +22,7 @@
   function cards(videos, api, mode) {
     return videos.map((video) => `<article class="guide-video-card" data-video-id="${escape(video._id)}">
       <div class="build-video-preview">${mode === 'public'
-        ? `<video src="${escape(api)}/build-videos/${escape(video._id)}/content" controls preload="metadata" aria-label="${escape(video.title)}"></video>`
+        ? `<video src="${escape(api)}/build-videos/${escape(video._id)}/content" controls playsinline preload="metadata" aria-label="${escape(video.title)}"></video><button type="button" class="ghost-btn video-playback-retry" hidden>Retry playback</button>`
         : ['pending', 'approved', 'rejected'].includes(video.status) ? '<button type="button" class="ghost-btn video-preview-btn">Preview video</button>' : `<p>${escape(statuses[video.status])}</p>`}</div>
       <div><div class="card-row"><span class="pill yellow">${escape(video.grade)}</span><span class="pill ${video.status === 'rejected' || video.status === 'failed' ? 'red' : 'green'}">${escape(statuses[video.status])}</span></div>
         <h3>${escape(video.title)}</h3><p>${escape(video.notes)}</p>
@@ -38,7 +37,32 @@
       </div></article>`).join('');
   }
 
+  function unloadVideo(video) {
+    video.removeAttribute('src');
+    video.load();
+    const url = privatePreviews.get(video);
+    if (url) {
+      URL.revokeObjectURL(url);
+      privatePreviews.delete(video);
+    }
+  }
+
+  function replaceCards(container, html) {
+    container.querySelectorAll('video').forEach(unloadVideo);
+    container.innerHTML = html;
+  }
+
+  function bindPlaybackErrors(container) {
+    container.addEventListener('error', (event) => {
+      if (!event.target.matches?.('video[src]')) return;
+      const card = event.target.closest('[data-video-id]');
+      card.querySelector('.video-action-status').textContent = 'This video could not play. Try again or check that your browser supports its format.';
+      card.querySelector('.video-preview-btn, .video-playback-retry').hidden = false;
+    }, true);
+  }
+
   function bindActions(container, request, reload) {
+    bindPlaybackErrors(container);
     container.addEventListener('click', async (event) => {
       const button = event.target.closest('.video-preview-btn, .video-withdraw-btn');
       if (!button) return;
@@ -49,14 +73,24 @@
         if (button.matches('.video-preview-btn')) {
           status.textContent = 'Loading private preview…';
           const blob = await request(`/${card.dataset.videoId}/content`, { preview: true });
+          if (!card.isConnected) return;
           const url = URL.createObjectURL(blob);
-          objectUrls.add(url);
+          const previous = card.querySelector('video');
+          if (previous) {
+            unloadVideo(previous);
+            previous.remove();
+          }
           const video = document.createElement('video');
           video.controls = true;
+          video.playsInline = true;
           video.preload = 'metadata';
-          video.src = url;
-          card.querySelector('.build-video-preview').replaceChildren(video);
+          video.setAttribute('aria-label', card.querySelector('h3').textContent);
+          button.before(video);
+          button.hidden = true;
+          button.disabled = false;
           status.textContent = '';
+          privatePreviews.set(video, url);
+          video.src = url;
         } else {
           await request(`/${card.dataset.videoId}`, { method: 'DELETE' });
           await reload();
@@ -82,7 +116,17 @@
   }
 
   function pager(data) {
-    return `<div class="video-pagination"><button class="ghost-btn" type="button" data-page="${data.page - 1}" ${data.page <= 1 ? 'disabled' : ''}>Previous</button><span>Page ${data.page} of ${data.pages} · ${data.total} videos</span><button class="ghost-btn" type="button" data-page="${data.page + 1}" ${data.page >= data.pages ? 'disabled' : ''}>Next</button></div>`;
+    return `<div class="video-pagination"><button class="ghost-btn" type="button" data-video-page="${data.page - 1}" ${data.page <= 1 ? 'disabled' : ''}>Previous</button><span>Page ${data.page} of ${data.pages} · ${data.total} videos</span><button class="ghost-btn" type="button" data-video-page="${data.page + 1}" ${data.page >= data.pages ? 'disabled' : ''}>Next</button></div>`;
+  }
+
+  function bindPager(container, onPage) {
+    container.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-video-page]:enabled, button.video-retry');
+      if (!button || !container.contains(button)) return;
+      if (button.matches('.video-retry')) return onPage();
+      const page = Number(button.dataset.videoPage);
+      if (Number.isInteger(page) && page > 0) onPage(page);
+    });
   }
 
   function uploadFile(api, token, id, file, onProgress) {
@@ -113,29 +157,34 @@
     const form = document.getElementById('guideVideoForm');
     let publicPage = 1;
     let myPage = 1;
+    bindPlaybackErrors(gallery);
     const loadPublic = async () => {
       try {
         const data = await request(`?page=${publicPage}`);
-        gallery.innerHTML = (cards(data.videos, api, 'public') || '<div class="empty">No approved build videos yet.</div>') + pager(data);
-      } catch (error) { gallery.innerHTML = `<div class="empty">${escape(error.message)} <button type="button" class="ghost-btn video-retry">Try again</button></div>`; }
+        replaceCards(gallery, (cards(data.videos, api, 'public') || '<div class="empty">No approved build videos yet.</div>') + pager(data));
+      } catch (error) { replaceCards(gallery, `<div class="empty">${escape(error.message)} <button type="button" class="ghost-btn video-retry">Try again</button></div>`); }
     };
     const loadMine = async () => {
       if (!mine || !['buyer', 'seller'].includes(account?.role)) return;
       mine.hidden = false;
       try {
         const data = await request(`/mine?page=${myPage}`);
-        mine.innerHTML = `<h3>My uploads</h3><p>Track upload and review status here. Only approved videos appear in the public gallery.</p>${cards(data.videos, api, 'mine') || '<div class="empty">You have no submitted videos.</div>'}${pager(data)}`;
-      } catch (error) { mine.innerHTML = `<p role="alert">${escape(error.message)}</p><button type="button" class="ghost-btn video-retry">Refresh my uploads</button>`; }
+        replaceCards(mine, `<h3>My uploads</h3><p>Track upload and review status here. Only approved videos appear in the public gallery.</p>${cards(data.videos, api, 'mine') || '<div class="empty">You have no submitted videos.</div>'}${pager(data)}`);
+      } catch (error) { replaceCards(mine, `<p role="alert">${escape(error.message)}</p><button type="button" class="ghost-btn video-retry">Refresh my uploads</button>`); }
     };
+    bindPager(gallery, (page = publicPage) => { publicPage = page; loadPublic(); });
     gallery.addEventListener('click', (event) => {
-      const button = event.target.closest('[data-page], .video-retry');
-      if (button) { publicPage = Number(button.dataset.page || publicPage); loadPublic(); }
+      const button = event.target.closest('.video-playback-retry');
+      if (!button) return;
+      const card = button.closest('[data-video-id]');
+      button.hidden = true;
+      card.querySelector('.video-action-status').textContent = '';
+      card.querySelector('video').load();
     });
-    mine?.addEventListener('click', (event) => {
-      const button = event.target.closest('[data-page], .video-retry');
-      if (button) { myPage = Number(button.dataset.page || myPage); loadMine(); }
-    });
-    if (mine) bindActions(mine, request, async () => { releasePreviews(); await Promise.all([loadMine(), loadPublic()]); });
+    if (mine) {
+      bindPager(mine, (page = myPage) => { myPage = page; loadMine(); });
+      bindActions(mine, request, () => Promise.all([loadMine(), loadPublic()]));
+    }
     form?.addEventListener('submit', async (event) => {
       event.preventDefault();
       if (form.dataset.uploading === 'true') return;
@@ -185,17 +234,13 @@
       status.textContent = 'Loading upload queue…';
       try {
         const data = await request(`/review?status=${filter.value}&page=${page}`);
-        releasePreviews();
-        list.innerHTML = (cards(data.videos, api, 'review') || '<div class="empty">No videos with this status.</div>') + pager(data);
+        replaceCards(list, (cards(data.videos, api, 'review') || '<div class="empty">No videos with this status.</div>') + pager(data));
         status.textContent = `${data.counts.pending || 0} pending · ${data.counts.approved || 0} approved · ${data.counts.rejected || 0} rejected · ${(data.counts.uploading || 0) + (data.counts['awaiting-upload'] || 0)} awaiting completion · ${data.counts.failed || 0} failed`;
-      } catch (error) { status.textContent = error.message; list.innerHTML = '<div class="empty">Could not load the review queue. Check your account and use Refresh.</div>'; }
+      } catch (error) { status.textContent = error.message; replaceCards(list, '<div class="empty">Could not load the review queue. Check your account and use Refresh.</div>'); }
     };
     filter.addEventListener('change', () => { page = 1; load(); });
     document.getElementById('refreshVideoReview').addEventListener('click', load);
-    list.addEventListener('click', (event) => {
-      const button = event.target.closest('[data-page]');
-      if (button) { page = Number(button.dataset.page); load(); }
-    });
+    bindPager(list, (nextPage = page) => { page = nextPage; load(); });
     bindActions(list, request, load);
     load();
   }

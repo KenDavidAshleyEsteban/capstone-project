@@ -200,6 +200,17 @@ async function main() {
   assert.equal(await evaluate(`document.querySelectorAll('.store-contribute, #addStoreBtn, [data-store-add]').length`), 0,
     'An account changed to buyer must lose Add a store even with an active admin login');
   results.push({ check: 'A role change to buyer removes store creation controls and API access', passed: true });
+
+  await User.updateOne({ _id: admin._id }, { $set: { role: 'admin' } });
+  await navigate('login.html');
+  await navigate('store.html');
+  await waitFor(`Boolean(document.querySelector('#addStoreBtn'))`, 'restored admin store creation control');
+  await click('#addStoreBtn');
+  await User.updateOne({ _id: admin._id }, { $set: { role: 'buyer' } });
+  await evaluate(`window.dispatchEvent(new Event('focus'))`);
+  await waitFor(`!document.querySelector('.store-contribute, [data-store-add], #storeForm')`, 'focused directory hides store creation after demotion');
+  assert.equal(await evaluate('document.activeElement.id'), 'storeSearch');
+  results.push({ check: 'Returning to an open directory removes a buyer’s stale store creation controls and draft', passed: true });
   await logout();
 
   await navigate('store.html');

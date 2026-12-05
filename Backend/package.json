@@ -9,6 +9,7 @@
     "test:integration": "node scripts/test-integration.cjs",
     "test:browser": "node tests/browser/account-workflows.cjs",
     "test:stores:browser": "node tests/browser/store-workflows.cjs",
+    "test:videos:browser": "node tests/browser/video-workflows.cjs",
     "seed:admin": "node seedAdmin.js"
   },
   "keywords": [],

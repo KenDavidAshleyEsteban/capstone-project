@@ -238,14 +238,70 @@ iframe {
 .nav-links a.active::before,
 .nav-menu-trigger.active::before {
   left: 7px;
+  --lock-start: -16px;
   border-top: 1px solid rgba(255, 231, 154, 0.92);
   border-left: 1px solid rgba(255, 231, 154, 0.92);
 }
 
 .nav-links a.active::after {
   right: 7px;
+  --lock-start: 16px;
   border-top: 1px solid rgba(255, 231, 154, 0.92);
   border-right: 1px solid rgba(255, 231, 154, 0.92);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .nav-links a:not(.active):hover::before,
+  .nav-menu-trigger:not(.active):hover::before {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    top: 17%;
+    bottom: 17%;
+    width: 2px;
+    background: var(--orange);
+    box-shadow: 0 0 12px rgba(255, 122, 24, 0.92);
+    animation: navScanline 0.48s cubic-bezier(0.19, 1, 0.22, 1) infinite;
+  }
+
+  .nav-links a.active:hover::before,
+  .nav-links a.active:hover::after,
+  .nav-menu-trigger.active:hover::before {
+    animation: targetLock 0.68s cubic-bezier(0.19, 1, 0.22, 1) infinite;
+  }
+}
+
+@keyframes navScanline {
+  0% {
+    left: -8px;
+    opacity: 0;
+  }
+
+  15%, 68% {
+    opacity: 1;
+  }
+
+  100% {
+    left: calc(100% + 8px);
+    opacity: 0;
+  }
+}
+
+@keyframes targetLock {
+  0% {
+    opacity: 0;
+    transform: translateX(var(--lock-start)) scale(0.7);
+  }
+
+  58% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+
+  100% {
+    opacity: 0.46;
+    transform: translateX(0) scale(1);
+  }
 }
 
 .nav-menu {
