@@ -145,29 +145,61 @@ async function main() {
   await login(admin);
   await navigate('admin-dashboard.html');
   await waitFor(`!document.querySelector('#videoReviewLink').hidden`, 'admin workspace links');
-  for (const width of [320, 390, 768, 1440]) {
-    await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 640 });
+  for (const [width, height] of [[320, 700], [390, 900], [768, 900], [844, 390], [1024, 900], [1440, 900]]) {
+    const mobile = width <= 844;
+    await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
     const visibleLinks = `Array.from(document.querySelectorAll('.sidebar nav a')).filter(link => link.getClientRects().length)`;
-    if (width <= 820) {
+    if (mobile) {
       assert.equal(await evaluate(`${visibleLinks}.length`), 0, `Workspace menu should start collapsed at ${width}px`);
       if (width === 320) await screenshot('admin-menu-closed-320');
       await click('#workspaceMenuToggle');
       assert.equal(await evaluate(`document.querySelector('#workspaceMenuToggle').getAttribute('aria-expanded')`), 'true');
       assert.ok(await evaluate(`${visibleLinks}.every(link => { const rect = link.getBoundingClientRect(); return rect.left >= 0 && rect.right <= innerWidth && rect.height >= 44; })`));
+      assert.ok(await evaluate(`document.querySelector('#logoutBtn').getBoundingClientRect().bottom <= innerHeight`), `Sign out should fit at ${width}x${height}`);
     } else {
       assert.equal(await evaluate(`document.querySelector('#workspaceMenuToggle').getClientRects().length`), 0);
     }
     assert.equal(await evaluate(`${visibleLinks}.length`), 5);
     assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false);
     await screenshot(`admin-menu-${width}`);
-    if (width <= 820) {
+    if (mobile) {
       await evaluate(`document.querySelector('#videoReviewLink').focus()`);
       await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
       assert.equal(await evaluate(`${visibleLinks}.length`), 0);
       assert.equal(await evaluate(`document.activeElement.id`), 'workspaceMenuToggle');
     }
+    if (width === 320) {
+      await evaluate('window.scrollTo(0, 220)');
+      await waitFor('window.scrollY >= 100', 'catalog scrolled on a phone');
+      assert.equal(await evaluate(`(() => {
+        const toggle = document.querySelector('#workspaceMenuToggle');
+        const { left, top, width, height } = toggle.getBoundingClientRect();
+        return toggle.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+      })()`), true, 'Workspace menu must stay reachable while scrolling the catalog');
+      const scrollY = await evaluate('window.scrollY');
+      await click('#workspaceMenuToggle');
+      assert.equal(await evaluate('window.scrollY'), scrollY);
+      await click('#mainContent');
+      assert.equal(await evaluate(`${visibleLinks}.length`), 0, 'Clicking outside dismisses the workspace menu');
+      await evaluate('window.scrollTo(0, 0)');
+    }
   }
   results.push({ check: 'Admin navigation fits phones and tablets, opens on demand, and stays visible on desktop', passed: true });
+
+  await navigate('store.html');
+  await waitFor(`Boolean(document.querySelector('#addStoreBtn'))`, 'admin store creation control');
+  await click('#addStoreBtn');
+  await fill({ name: 'Former Admin Shop', location: 'Test Road', city: 'Baguio City' });
+  await User.updateOne({ _id: admin._id }, { $set: { role: 'buyer' } });
+  await evaluate(`document.querySelector('#storeForm').requestSubmit()`);
+  await waitFor(`document.querySelector('#storeActionStatus').textContent.includes('Only sellers and admins')`, 'open form rejected after role change');
+  assert.equal(await evaluate(`document.querySelectorAll('#addStoreBtn, [data-store-add], #storeForm').length`), 0);
+  await navigate('login.html');
+  await navigate('store.html');
+  await waitFor(`document.querySelector('#storeResults')?.textContent.includes('0')`, 'directory for demoted account');
+  assert.equal(await evaluate(`document.querySelectorAll('.store-contribute, #addStoreBtn, [data-store-add]').length`), 0,
+    'An account changed to buyer must lose Add a store even with an active admin login');
+  results.push({ check: 'A role change to buyer removes store creation controls and API access', passed: true });
   await logout();
 
   await navigate('store.html');
@@ -202,6 +234,7 @@ async function main() {
 
   await login(seller);
   await navigate('store.html');
+  await waitFor(`Boolean(document.querySelector('#addStoreBtn'))`, 'seller store creation control');
   await click('#addStoreBtn');
   await waitFor(`Boolean(document.querySelector('#storeForm'))`, 'store editor');
   await click('#pickStoreLocation');
@@ -322,7 +355,7 @@ async function main() {
   })();` });
   await navigate('store.html');
   await call('Page.removeScriptToEvaluateOnNewDocument', { identifier: delayedReadScript.identifier });
-  await waitFor(`typeof window.releaseInitialStoreRead === 'function'`, 'captured initial empty store response');
+  await waitFor(`typeof window.releaseInitialStoreRead === 'function' && Boolean(document.querySelector('#addStoreBtn'))`, 'captured initial empty store response and verified seller');
   await click('#addStoreBtn');
   await fill({ name: 'Saved During Initial Load', location: '5 Race Test Road', city: 'Baguio City' });
   await evaluate(`document.querySelector('#storeForm').requestSubmit()`);

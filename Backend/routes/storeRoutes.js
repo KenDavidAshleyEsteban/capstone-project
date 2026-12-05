@@ -20,13 +20,19 @@ async function account(req, res, next) {
   } catch (error) { next(error); }
 }
 
+const canAddStore = (user) => ['seller', 'admin'].includes(user.role);
+
+router.get('/permissions', auth, account, (req, res) => {
+  res.json({ canAdd: canAddStore(req.storeAccount), canManageAll: req.storeAccount.role === 'admin' });
+});
+
 router.get('/', async (req, res, next) => {
   try { res.json((await Store.find().sort({ createdAt: -1, id: 1 }).lean()).map(publicStore)); }
   catch (error) { next(error); }
 });
 
 router.post('/', auth, account, async (req, res, next) => {
-  if (!['seller', 'admin'].includes(req.storeAccount.role)) {
+  if (!canAddStore(req.storeAccount)) {
     return res.status(403).json({ message: 'Only sellers and admins can add stores.' });
   }
   try {

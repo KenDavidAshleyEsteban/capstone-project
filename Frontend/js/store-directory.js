@@ -21,14 +21,10 @@
     let loading = true;
     let loadError = "";
     let loadVersion = 0;
-    const canAdd = ["seller", "admin"].includes(account?.role);
-    const canManage = (store) => account && (account.id === store.ownerId || account.role === "admin");
+    let permissions = null;
+    const canManage = (store) => permissions && (account.id === store.ownerId || permissions.canManageAll);
 
     container.innerHTML = `
-      ${canAdd ? `<section class="info-card store-contribute" aria-labelledby="storeContributeTitle">
-        <div><h2 id="storeContributeTitle">Add a store to the map</h2><p>Share a local hobby store with other builders. Enter its details and address, then add a map pin if you know the location.</p></div>
-        <button type="button" class="primary-btn" id="addStoreBtn" aria-controls="storeEditor" aria-expanded="false">Add a store</button>
-      </section>` : ""}
       <section id="storeEditor" class="info-card store-editor" aria-labelledby="storeEditorTitle" hidden></section>
       <p id="storeActionStatus" class="store-action-status" role="status" aria-live="polite"></p>
       <section class="toolbar single" aria-label="Find stores">
@@ -71,8 +67,9 @@
     });
 
     async function request(path = "", options = {}) {
-      const current = getAccount();
-      if (options.method && (!current || current.id !== account?.id)) throw new Error("Your account changed. Sign in again to save store details.");
+      const needsAccount = path === "/permissions" || Boolean(options.method);
+      const current = needsAccount ? getAccount() : null;
+      if (needsAccount && (!current || current.token !== account?.token)) throw new Error("Your account changed. Sign in again to save store details.");
       const response = await fetch(`${api}/stores${path}`, {
         ...options,
         headers: { ...(options.body ? { "Content-Type": "application/json" } : {}), ...(current?.token ? { Authorization: `Bearer ${current.token}` } : {}) },
@@ -83,9 +80,27 @@
       if (!response.ok) {
         const error = new Error(data.message || "Unable to save store details. Please try again.");
         error.field = data.field;
+        error.status = response.status;
         throw error;
       }
       return data;
+    }
+
+    function setPermissions(nextPermissions) {
+      permissions = nextPermissions;
+      const contribution = find(".store-contribute");
+      if (!permissions?.canAdd) contribution?.remove();
+      else if (!contribution) editor.insertAdjacentHTML("beforebegin", `
+        <section class="info-card store-contribute" aria-labelledby="storeContributeTitle">
+          <div><h2 id="storeContributeTitle">Add a store to the map</h2><p>Share a local hobby store with other builders. Enter its details and address, then add a map pin if you know the location.</p></div>
+          <button type="button" class="primary-btn" id="addStoreBtn" aria-controls="storeEditor" aria-expanded="false">Add a store</button>
+        </section>`);
+    }
+
+    async function loadPermissions(version) {
+      if (!account) return;
+      const allowed = await request("/permissions").catch(() => null);
+      if (version === loadVersion && container.isConnected && getAccount()?.token === account.token) setPermissions(allowed);
     }
 
     function selectStore(id, moveToMap = false) {
@@ -138,7 +153,7 @@
       else if (loadError) list.innerHTML = `<div class="empty store-empty" role="alert"><h3>Unable to load stores</h3><p>${escape(loadError)}</p><button type="button" class="ghost-btn" id="retryStores">Try again</button></div>`;
       else list.innerHTML = visible.map(card).join("") || (query
         ? '<div class="empty store-empty"><h3>No stores match your search</h3><p>Try another name, address, city, or specialty.</p><button type="button" class="ghost-btn" id="clearStoreSearch">Clear search</button></div>'
-        : `<div class="empty store-empty"><h3>No stores added yet</h3>${canAdd ? '<button type="button" class="primary-btn" data-store-add>Add the first store</button>' : ""}</div>`);
+        : `<div class="empty store-empty"><h3>No stores added yet</h3>${permissions?.canAdd ? '<button type="button" class="primary-btn" data-store-add>Add the first store</button>' : ""}</div>`);
       map.setStores(visible, { empty: !stores.length && !loading && !loadError });
       if (selectedId) selectStore(selectedId);
     }
@@ -149,7 +164,7 @@
       loadError = "";
       draw();
       try {
-        const loaded = await request();
+        const [loaded] = await Promise.all([request(), loadPermissions(version)]);
         if (version === loadVersion) stores = loaded;
       } catch {
         if (version === loadVersion) loadError = "Check your connection, make sure the server is running, and try again.";
@@ -182,7 +197,7 @@
     }
 
     function openEditor(store = null) {
-      if (busy || !(store ? canManage(store) : canAdd)) return;
+      if (busy || !(store ? canManage(store) : permissions?.canAdd)) return;
       editing = store;
       map.stopPicking();
       map.setDraftLocation(store?.coordinates || null);
@@ -275,6 +290,12 @@
         selectedId = saved.id;
         actionStatus.textContent = id ? "Store details updated." : "Store added to the directory.";
       } catch (error) {
+        if (!id && [401, 403].includes(error.status)) {
+          setPermissions(null);
+          closeEditor();
+          actionStatus.textContent = error.message;
+          return;
+        }
         status.textContent = error.message;
         const field = form.elements[error.field === "coordinates" ? "latitude" : error.field];
         // Re-enable before focusing the invalid field.

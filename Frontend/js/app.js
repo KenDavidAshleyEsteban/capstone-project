@@ -838,7 +838,7 @@
 
   function renderStores() {
     shell(`
-      ${titleBlock("Store directory", "Your local hobby stores", "Find a store, share its location, and help fellow builders plan their next visit.")}
+      ${titleBlock("Store directory", "Your local hobby stores", "Find hobby stores and get directions for your next visit.")}
       <div id="storeDirectory"></div>
     `);
     window.GUNPLA_STORES.mount({ container: byId("storeDirectory"), api: API, getAccount: currentAccount });

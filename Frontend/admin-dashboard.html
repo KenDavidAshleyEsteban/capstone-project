@@ -16,21 +16,23 @@
   <aside class="sidebar">
     <a class="brand" href="index.html" aria-label="Gunpla Hub home"><b><span>GUNPLA</span> HUB</b><small>Store workspace</small></a>
     <div class="workspace"><span class="workspace-icon" aria-hidden="true">店</span><div><strong id="workspaceName">Catalog management</strong><small id="workspaceRole">Verifying your account…</small></div></div>
-    <button class="workspace-menu-toggle" id="workspaceMenuToggle" type="button" aria-controls="workspaceNav workspaceProfile" aria-expanded="false">Workspace menu</button>
-    <nav id="workspaceNav" aria-label="Workspace">
-      <a href="admin-dashboard.html" class="nav-link active" aria-current="page"><span aria-hidden="true">▦</span> Product catalog</a>
-      <a href="seller-dashboard.html" class="nav-link" id="analyticsLink" hidden><span aria-hidden="true">▥</span> Seller analytics</a>
-      <a href="video-review.html" class="nav-link" id="videoReviewLink" hidden><span aria-hidden="true">▷</span> Review build videos</a>
-      <a href="events.html" class="nav-link"><span aria-hidden="true">◇</span> Events &amp; RSVPs</a>
-      <a href="store.html" class="nav-link"><span aria-hidden="true">⌖</span> Store map</a>
-      <a href="discover.html" class="nav-link"><span aria-hidden="true">◇</span> Browse storefront</a>
-    </nav>
-    <div class="sidebar-note"><span class="note-line"></span><strong>Ready for the next build.</strong><p>Keep your kits, photos, and stock up to date for your local builders.</p></div>
-    <div class="profile" id="workspaceProfile"><span id="avatar" class="avatar">GH</span><div><strong id="adminUsername">Your workspace</strong><small id="accountRole">Catalog access</small></div><button id="logoutBtn" class="logout" type="button" aria-label="Sign out" title="Sign out">↪</button></div>
+    <button class="workspace-menu-toggle" id="workspaceMenuToggle" type="button" aria-label="Workspace menu" aria-controls="workspaceMenu" aria-expanded="false">Menu</button>
+    <div class="workspace-menu" id="workspaceMenu">
+      <nav aria-label="Workspace">
+        <a href="admin-dashboard.html" class="nav-link active" aria-current="page"><span aria-hidden="true">▦</span> Product catalog</a>
+        <a href="seller-dashboard.html" class="nav-link" id="analyticsLink" hidden><span aria-hidden="true">▥</span> Seller analytics</a>
+        <a href="video-review.html" class="nav-link" id="videoReviewLink" hidden><span aria-hidden="true">▷</span> Review build videos</a>
+        <a href="events.html" class="nav-link"><span aria-hidden="true">◇</span> Events &amp; RSVPs</a>
+        <a href="store.html" class="nav-link"><span aria-hidden="true">⌖</span> Store map</a>
+        <a href="discover.html" class="nav-link"><span aria-hidden="true">◇</span> Browse storefront</a>
+      </nav>
+      <div class="sidebar-note"><span class="note-line"></span><strong>Ready for the next build.</strong><p>Keep your kits, photos, and stock up to date for your local builders.</p></div>
+      <div class="profile"><span id="avatar" class="avatar">GH</span><div><strong id="adminUsername">Your workspace</strong><small id="accountRole">Catalog access</small></div><button id="logoutBtn" class="logout" type="button" aria-label="Sign out" title="Sign out">↪</button></div>
+    </div>
   </aside>
 
   <div class="page-shell">
-    <header class="topbar"><span>Workspace <span class="breadcrumb-divider">/</span> <strong>Product catalog</strong></span><span id="connectionStatus" class="connection" role="status">Connecting…</span></header>
+    <header class="topbar"><span><span class="breadcrumb-prefix">Workspace <span class="breadcrumb-divider" aria-hidden="true">/</span> </span><strong>Product catalog</strong></span><span id="connectionStatus" class="connection" role="status">Connecting…</span></header>
     <main id="mainContent">
       <section class="page-heading"><div><h1>Your catalog, build-ready.</h1><p id="dashboardIntro">Manage the kits your community will build next.</p></div><button class="button primary" id="addProductBtn" type="button" disabled><span aria-hidden="true">＋</span> Add product</button></section>
       <div id="pageError" class="notice error" role="alert" hidden><p id="pageErrorText"></p><button id="retryBtn" type="button" class="button secondary">Try again</button><a id="signInLink" class="button secondary" href="login.html" hidden>Sign in</a></div>

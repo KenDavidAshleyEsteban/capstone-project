@@ -332,14 +332,23 @@
   }
 
   const menuToggle = $('workspaceMenuToggle');
-  menuToggle.addEventListener('click', () => {
-    menuToggle.setAttribute('aria-expanded', String(menuToggle.getAttribute('aria-expanded') === 'false'));
-  });
-  menuToggle.closest('.sidebar').addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || menuToggle.getAttribute('aria-expanded') !== 'true' || !menuToggle.getClientRects().length) return;
-    menuToggle.setAttribute('aria-expanded', 'false');
+  const sidebar = menuToggle.closest('.sidebar');
+  const menuIsOpen = () => menuToggle.getAttribute('aria-expanded') === 'true';
+  const setMenuOpen = (open) => menuToggle.setAttribute('aria-expanded', String(open));
+  const closeMenuOutside = (event) => {
+    if (menuIsOpen() && !sidebar.contains(event.target)) setMenuOpen(false);
+  };
+
+  menuToggle.addEventListener('click', () => setMenuOpen(!menuIsOpen()));
+  sidebar.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !menuIsOpen()) return;
+    event.preventDefault();
+    setMenuOpen(false);
     menuToggle.focus();
   });
+  document.addEventListener('click', closeMenuOutside);
+  document.addEventListener('focusin', closeMenuOutside);
+  window.matchMedia('(max-width: 980px)').addEventListener('change', () => setMenuOpen(false));
 
   $('logoutBtn').addEventListener('click', () => {
     if (saving || (dirty && !window.confirm('Discard unsaved changes and sign out?'))) return;
