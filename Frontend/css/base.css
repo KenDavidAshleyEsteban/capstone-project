@@ -1148,11 +1148,6 @@ option {
   font-size: clamp(3rem, 7vw, 5rem);
 }
 
-.wallet img {
-  max-height: 340px;
-  justify-self: center;
-}
-
 .track {
   height: 16px;
   margin: 18px 0;

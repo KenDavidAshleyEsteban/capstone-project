@@ -106,7 +106,6 @@
   .guide-pick,
   .guide-video-panel,
   .scan-panel,
-  .wallet,
   .auth-card,
   .analytics-grid {
     grid-template-columns: 1fr;

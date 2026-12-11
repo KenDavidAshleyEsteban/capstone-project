@@ -1,9 +1,5 @@
 /* Points and wallet styles */
 .wallet {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 22px;
-  align-items: center;
   padding: 26px;
   border: 1px solid var(--line);
   border-radius: 32px;
@@ -13,11 +9,6 @@
 
 .wallet h2 {
   font-size: clamp(3rem, 7vw, 5rem);
-}
-
-.wallet img {
-  max-height: 340px;
-  justify-self: center;
 }
 
 .track {
