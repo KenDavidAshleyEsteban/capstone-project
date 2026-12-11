@@ -112,6 +112,10 @@ async function main() {
     await waitFor(`location.pathname === ${JSON.stringify('/' + page)} && document.readyState === 'complete' && Boolean(document.querySelector('#app > *, #mainContent'))`, page);
   };
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const openAddForm = async (selector = '#addStoreBtn') => {
+    await click(selector);
+    await waitFor(`Boolean(document.querySelector('#storeForm'))`, 'store creation form');
+  };
   const fill = values => evaluate(`(() => {
     const form = document.querySelector('#storeForm');
     for (const [key,value] of Object.entries(${JSON.stringify(values)})) {
@@ -187,31 +191,49 @@ async function main() {
   results.push({ check: 'Admin navigation fits phones and tablets, opens on demand, and stays visible on desktop', passed: true });
 
   await navigate('store.html');
-  await waitFor(`Boolean(document.querySelector('#addStoreBtn'))`, 'admin store creation control');
-  await click('#addStoreBtn');
-  await fill({ name: 'Former Admin Shop', location: 'Test Road', city: 'Baguio City' });
-  await User.updateOne({ _id: admin._id }, { $set: { role: 'buyer' } });
+  await waitFor(`document.querySelector('#stores').getAttribute('aria-busy') === 'false'`, 'directory loaded for admin');
+  assert.equal(await evaluate(`document.querySelectorAll('.store-contribute, #addStoreBtn, [data-store-add], #storeForm').length`), 0);
+  assert.equal((await api('/stores', admin.token, 'POST', { name: 'Admin Shop', location: 'Test Road', city: 'Baguio City' })).status, 403);
+  results.push({ check: 'Store creation is only available to sellers', passed: true });
+  await logout();
+
+  await login(seller);
+  await navigate('store.html');
+  await waitFor(`Boolean(document.querySelector('#addStoreBtn'))`, 'seller store creation control');
+  await openAddForm();
+  await fill({ name: 'Former Seller Shop', location: 'Test Road', city: 'Baguio City' });
+  await User.updateOne({ _id: seller._id }, { $set: { role: 'buyer' } });
   await evaluate(`document.querySelector('#storeForm').requestSubmit()`);
-  await waitFor(`document.querySelector('#storeActionStatus').textContent.includes('Only sellers and admins')`, 'open form rejected after role change');
+  await waitFor(`document.querySelector('#storeActionStatus').textContent.includes('Only sellers can add stores')`, 'open form rejected after role change');
   assert.equal(await evaluate(`document.querySelectorAll('#addStoreBtn, [data-store-add], #storeForm').length`), 0);
   await navigate('login.html');
   await navigate('store.html');
   await waitFor(`document.querySelector('#storeResults')?.textContent.includes('0')`, 'directory for demoted account');
   assert.equal(await evaluate(`document.querySelectorAll('.store-contribute, #addStoreBtn, [data-store-add]').length`), 0,
-    'An account changed to buyer must lose Add a store even with an active admin login');
+    'An account changed to buyer must lose Add a store even with an active seller login');
   results.push({ check: 'A role change to buyer removes store creation controls and API access', passed: true });
 
-  await User.updateOne({ _id: admin._id }, { $set: { role: 'admin' } });
+  await User.updateOne({ _id: seller._id }, { $set: { role: 'seller' } });
   await navigate('login.html');
   await navigate('store.html');
-  await waitFor(`Boolean(document.querySelector('#addStoreBtn'))`, 'restored admin store creation control');
+  await waitFor(`Boolean(document.querySelector('#addStoreBtn'))`, 'restored seller store creation control');
+  await User.updateOne({ _id: seller._id }, { $set: { role: 'buyer' } });
   await click('#addStoreBtn');
-  await User.updateOne({ _id: admin._id }, { $set: { role: 'buyer' } });
+  await waitFor(`!document.querySelector('.store-contribute, [data-store-add], #storeForm')`, 'click rechecks permissions before opening the form');
+  results.push({ check: 'A stale launch control cannot open the form after demotion', passed: true });
+
+  await User.updateOne({ _id: seller._id }, { $set: { role: 'seller' } });
+  await navigate('login.html');
+  await navigate('store.html');
+  await waitFor(`Boolean(document.querySelector('#addStoreBtn'))`, 'seller store creation control before focus check');
+  await openAddForm();
+  await User.updateOne({ _id: seller._id }, { $set: { role: 'buyer' } });
   await evaluate(`window.dispatchEvent(new Event('focus'))`);
   await waitFor(`!document.querySelector('.store-contribute, [data-store-add], #storeForm')`, 'focused directory hides store creation after demotion');
   assert.equal(await evaluate('document.activeElement.id'), 'storeSearch');
   results.push({ check: 'Returning to an open directory removes a buyer’s stale store creation controls and draft', passed: true });
   await logout();
+  await User.updateOne({ _id: seller._id }, { $set: { role: 'seller' } });
 
   await navigate('store.html');
   await waitFor(`document.querySelector('#storeResults')?.textContent.includes('0')`, 'empty saved directory');
@@ -226,6 +248,20 @@ async function main() {
   assert.equal(await evaluate(`document.querySelectorAll('.store-contribute, #addStoreBtn, [data-store-add]').length`), 0);
   assert.equal((await api('/stores', buyer.token, 'POST', { name: 'Buyer Shop', location: 'Test Road', city: 'Baguio City' })).status, 403);
   results.push({ check: 'Buyers can browse the directory and cannot add stores through the page or API', passed: true });
+
+  await User.updateOne({ _id: buyer._id }, { $set: { role: 'seller' } });
+  try {
+    await navigate('login.html');
+    await navigate('store.html');
+    await waitFor(`document.querySelector('#stores').getAttribute('aria-busy') === 'false'`, 'directory loaded for existing buyer session');
+    await evaluate(`document.querySelector('#addStoreBtn')?.click()`);
+    assert.equal(await evaluate(`document.querySelector('#storeEditorTitle')?.textContent ?? null`), null,
+      'The signed-in buyer interface must never open the Add a store form');
+    assert.equal(await evaluate(`document.querySelectorAll('.store-contribute, #addStoreBtn, [data-store-add]').length`), 0);
+  } finally {
+    await User.updateOne({ _id: buyer._id }, { $set: { role: 'buyer' } });
+  }
+  results.push({ check: 'A buyer session cannot open store creation after the account role changes', passed: true });
 
   await Store.create({ name: 'Existing Buyer Shop', location: '1 Test Road', city: 'Baguio City', ownerId: buyer._id });
   await navigate('store.html');
@@ -245,9 +281,8 @@ async function main() {
 
   await login(seller);
   await navigate('store.html');
-  await waitFor(`Boolean(document.querySelector('#addStoreBtn'))`, 'seller store creation control');
-  await click('#addStoreBtn');
-  await waitFor(`Boolean(document.querySelector('#storeForm'))`, 'store editor');
+  await waitFor(`Boolean(document.querySelector('[data-store-add]'))`, 'seller first-store creation control');
+  await openAddForm('[data-store-add]');
   await click('#pickStoreLocation');
   const point = await evaluate(`(() => { const rect=document.querySelector('#storeMap').getBoundingClientRect(); return {x:rect.left+rect.width*.6,y:rect.top+rect.height*.5}; })()`);
   await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
@@ -308,7 +343,7 @@ async function main() {
   assert.equal(saved.revision, 1);
   results.push({ check: 'Owner edits existing listing with persisted revision', passed: true });
 
-  await click('#addStoreBtn');
+  await openAddForm();
   await fill({ name: 'Address Only Shop', location: '42 Test Road', city: 'La Trinidad' });
   await evaluate(`document.querySelector('#storeForm').requestSubmit()`);
   await waitFor(`document.querySelectorAll('.store-card').length === 2`, 'address-only listing');
@@ -367,7 +402,7 @@ async function main() {
   await navigate('store.html');
   await call('Page.removeScriptToEvaluateOnNewDocument', { identifier: delayedReadScript.identifier });
   await waitFor(`typeof window.releaseInitialStoreRead === 'function' && Boolean(document.querySelector('#addStoreBtn'))`, 'captured initial empty store response and verified seller');
-  await click('#addStoreBtn');
+  await openAddForm();
   await fill({ name: 'Saved During Initial Load', location: '5 Race Test Road', city: 'Baguio City' });
   await evaluate(`document.querySelector('#storeForm').requestSubmit()`);
   await waitFor(`document.querySelector('.store-card h3')?.textContent === 'Saved During Initial Load'`, 'store saved while initial load is pending');

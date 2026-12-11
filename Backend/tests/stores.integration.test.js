@@ -5,7 +5,7 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Store = require('../models/Store');
 
-test('store directory requires seller or admin creation and enforces verified ownership with revision checks', { skip: !process.env.TEST_MONGODB_URI }, async (t) => {
+test('store directory requires seller creation and enforces verified ownership with revision checks', { skip: !process.env.TEST_MONGODB_URI }, async (t) => {
   process.env.JWT_SECRET = 'isolated-store-directory-test-secret';
   let server;
   t.after(async () => {
@@ -84,15 +84,22 @@ test('store directory requires seller or admin creation and enforces verified ow
     assert.equal((await api(`/${entry.id}`, buyer, 'DELETE', { expectedRevision: 2 })).status, 404);
   });
 
-  await t.test('sellers and admins can publish and demoted admins lose creation and elevated management', async () => {
+  await t.test('only verified seller sessions can publish and demoted admins lose elevated management', async () => {
+    const staleBuyerClaim = { role: 'buyer' };
+    assert.deepEqual((await api('/permissions', seller)).data, { canAdd: true, canManageAll: false });
+    assert.deepEqual((await api('/permissions', seller, 'GET', undefined, staleBuyerClaim)).data, { canAdd: false, canManageAll: false });
+    assert.equal((await api('', seller, 'POST', details, staleBuyerClaim)).status, 403);
     const saved = await api('', seller, 'POST', { ...details, coordinates: null });
     assert.equal(saved.status, 201);
-    assert.equal((await api('', admin, 'POST', { ...details, name: 'Admin listing' })).status, 201);
+    assert.deepEqual((await api('/permissions', admin)).data, { canAdd: false, canManageAll: true });
+    assert.equal((await api('', admin, 'POST', { ...details, name: 'Admin listing' })).status, 403);
     await User.updateOne({ _id: admin._id }, { $set: { role: 'buyer' } });
     assert.equal((await api('', admin, 'POST', details)).status, 403);
     assert.equal((await api(`/${saved.data.id}`, admin, 'DELETE', { expectedRevision: 0 })).status, 403);
+    await User.updateOne({ _id: seller._id }, { $set: { role: 'buyer' } });
+    assert.equal((await api('', seller, 'POST', details)).status, 403);
     await User.updateOne({ _id: seller._id }, { $set: { isVerified: false } });
     assert.equal((await api(`/${saved.data.id}`, seller, 'PUT', { ...details, expectedRevision: 0 })).status, 403);
-    assert.equal(await Store.countDocuments(), 2);
+    assert.equal(await Store.countDocuments(), 1);
   });
 });

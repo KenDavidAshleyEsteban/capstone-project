@@ -20,10 +20,10 @@ async function account(req, res, next) {
   } catch (error) { next(error); }
 }
 
-const canAddStore = (user) => ['seller', 'admin'].includes(user.role);
+const canAddStore = (req) => req.user.role === 'seller' && req.storeAccount.role === 'seller';
 
 router.get('/permissions', auth, account, (req, res) => {
-  res.json({ canAdd: canAddStore(req.storeAccount), canManageAll: req.storeAccount.role === 'admin' });
+  res.json({ canAdd: canAddStore(req), canManageAll: req.storeAccount.role === 'admin' });
 });
 
 router.get('/', async (req, res, next) => {
@@ -32,8 +32,8 @@ router.get('/', async (req, res, next) => {
 });
 
 router.post('/', auth, account, async (req, res, next) => {
-  if (!canAddStore(req.storeAccount)) {
-    return res.status(403).json({ message: 'Only sellers and admins can add stores.' });
+  if (!canAddStore(req)) {
+    return res.status(403).json({ message: 'Only sellers can add stores. Sign in again if your role changed.' });
   }
   try {
     const store = await Store.create({ ...validateStore(req.body), ownerId: req.storeAccount._id });

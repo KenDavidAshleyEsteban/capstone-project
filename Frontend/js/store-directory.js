@@ -88,8 +88,12 @@
     }
 
     function setPermissions(nextPermissions) {
-      if (permissions?.canAdd === nextPermissions?.canAdd && permissions?.canManageAll === nextPermissions?.canManageAll) return false;
-      permissions = nextPermissions;
+      const next = nextPermissions && {
+        canAdd: account?.role === "seller" && nextPermissions.canAdd === true,
+        canManageAll: nextPermissions.canManageAll === true
+      };
+      if (permissions?.canAdd === next?.canAdd && permissions?.canManageAll === next?.canManageAll) return false;
+      permissions = next;
       const contribution = find(".store-contribute");
       const active = document.activeElement;
       const editorRevoked = !editor.hidden && !(editing ? canManage(editing) : permissions?.canAdd);
@@ -116,7 +120,8 @@
         if (![401, 403].includes(error.status)) return false;
       }
       if (version !== permissionVersion || !container.isConnected || getAccount()?.token !== account.token) return false;
-      return setPermissions(allowed);
+      if (setPermissions(allowed)) draw();
+      return permissions?.canAdd === true;
     }
 
     async function refreshPermissionsOnFocus() {
@@ -124,7 +129,7 @@
         window.removeEventListener("focus", refreshPermissionsOnFocus);
         return;
       }
-      if (await loadPermissions()) draw();
+      await loadPermissions();
     }
 
     function selectStore(id, moveToMap = false) {
@@ -334,7 +339,12 @@
     }
 
     container.addEventListener("click", async (event) => {
-      if (event.target.closest("#addStoreBtn, [data-store-add]")) openEditor();
+      if (event.target.closest("#addStoreBtn, [data-store-add]")) {
+        if (busy || !permissions?.canAdd) return;
+        if (await loadPermissions()) openEditor();
+        else if (permissions?.canAdd) actionStatus.textContent = "Could not confirm your seller access. Try again.";
+        return;
+      }
       if (event.target.closest("#retryStores")) await load();
       if (event.target.closest("#clearStoreSearch")) {
         find("#storeSearch").value = "";
