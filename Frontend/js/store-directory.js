@@ -11,7 +11,7 @@
     } catch { return null; }
   };
 
-  function mount({ container, api, getAccount }) {
+  function mount({ container, api, getAccount, ownListings = false }) {
     const account = getAccount();
     const find = (selector) => container.querySelector(selector);
     let stores = [];
@@ -29,17 +29,19 @@
       <section id="storeEditor" class="info-card store-editor" aria-labelledby="storeEditorTitle" hidden></section>
       <p id="storeActionStatus" class="store-action-status" role="status" aria-live="polite"></p>
       <section class="toolbar single" aria-label="Find stores">
-        <label for="storeSearch" class="store-search-label">Find a store</label>
+        <label for="storeSearch" class="store-search-label">${ownListings ? "Find a listing" : "Find a store"}</label>
         <input type="search" id="storeSearch" placeholder="Search store, address, city, or specialty" aria-controls="stores" />
       </section>
       <section class="store-map-panel" aria-labelledby="storeMapTitle">
         <div class="store-map-heading">
-          <div><span class="pill yellow">Community directory</span><h2 id="storeMapTitle">Explore store locations</h2><p>Choose a pin or select a store below to plan your visit.</p></div>
+          ${ownListings
+            ? '<div><h2 id="storeMapTitle">Your store locations</h2><p>Review your listings and choose map pins when editing them.</p></div>'
+            : '<div><span class="pill yellow">Community directory</span><h2 id="storeMapTitle">Explore store locations</h2><p>Choose a pin or select a store below to plan your visit.</p></div>'}
           <button type="button" class="ghost-btn" id="showAllStores">Show all stores</button>
         </div>
         <div id="storeMap" class="store-map" role="region" aria-label="Map of submitted store locations" aria-describedby="storeMapNote storeMapStatus" tabindex="0"></div>
         <div class="store-map-caption">
-          <p id="storeMapNote">Locations are supplied by the person adding each store. Confirm the address and opening hours before visiting.</p>
+          <p id="storeMapNote">${ownListings ? "Pins appear in the public directory after you save a listing." : "Locations are supplied by the person adding each store. Confirm the address and opening hours before visiting."}</p>
           <p id="storeMapStatus" role="status"></p>
         </div>
       </section>
@@ -68,7 +70,7 @@
     });
 
     async function request(path = "", options = {}) {
-      const needsAccount = path === "/permissions" || Boolean(options.method);
+      const needsAccount = path === "/permissions" || path === "/mine" || Boolean(options.method);
       const current = needsAccount ? getAccount() : null;
       if (needsAccount && (!current || current.token !== account?.token)) throw new Error("Your account changed. Sign in again to save store details.");
       const response = await fetch(`${api}/stores${path}`, {
@@ -103,7 +105,7 @@
       if (!permissions?.canAdd) contribution?.remove();
       else if (!contribution) editor.insertAdjacentHTML("beforebegin", `
         <section class="info-card store-contribute" aria-labelledby="storeContributeTitle">
-          <div><h2 id="storeContributeTitle">Add a store to the map</h2><p>Share a local hobby store with other builders. Enter its details and address, then add a map pin if you know the location.</p></div>
+          <div><h2 id="storeContributeTitle">${ownListings ? "Add a store listing" : "Add a store to the map"}</h2><p>Enter the store details and address, then add a map pin if you know the location.</p></div>
           <button type="button" class="primary-btn" id="addStoreBtn" aria-controls="storeEditor" aria-expanded="false">Add a store</button>
         </section>`);
       if (restoreFocus) focusDirectory();
@@ -193,7 +195,7 @@
       loadError = "";
       draw();
       try {
-        const [loaded] = await Promise.all([request(), loadPermissions()]);
+        const [loaded] = await Promise.all([request(ownListings ? "/mine" : ""), loadPermissions()]);
         if (version === loadVersion) stores = loaded;
       } catch {
         if (version === loadVersion) loadError = "Check your connection, make sure the server is running, and try again.";

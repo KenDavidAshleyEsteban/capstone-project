@@ -153,12 +153,19 @@
     draw();
   }
 
-  async function load({ container, api, account, requireRsvpAccess }) {
-    const request = async (path = "", options = {}) => {
+  function createRequest(api, account) {
+    function checkSession() {
+      if (account && window.GUNPLA_SESSION.currentAccount()?.token !== account.token) {
+        throw new Error("Your session changed. Sign in again.");
+      }
+    }
+    return async (path = "", options = {}) => {
+      checkSession();
       try {
         const response = await fetch(`${api}/events${path}`, { ...options, cache: "no-store", signal: AbortSignal.timeout(20000),
           headers: { ...(account?.token ? { Authorization: `Bearer ${account.token}` } : {}), ...(options.body ? { "Content-Type": "application/json" } : {}) } });
         const data = await response.json().catch(() => ({}));
+        checkSession();
         if (!response.ok) {
           const error = new Error(data.message || "Unable to load events. Please try again.");
           error.event = data.event;
@@ -166,10 +173,14 @@
         }
         return data;
       } catch (error) {
-        if (["AbortError", "TimeoutError"].includes(error.name) || error.name === "TypeError") throw new Error(options.method ? "The RSVP or event request could not be confirmed. Reload events to check whether it saved; repeating the same RSVP will not book another seat." : "Unable to reach events. Check your connection and try again.");
+        if (["AbortError", "TimeoutError"].includes(error.name) || error.name === "TypeError") throw new Error(options.method ? "We couldn't confirm the save. Reload events to check for changes before retrying." : "Unable to reach events. Check your connection and try again.");
         throw error;
       }
     };
+  }
+
+  async function load({ container, api, account, requireRsvpAccess }) {
+    const request = createRequest(api, account);
     container.innerHTML = '<p class="event-count" role="status">Loading events…</p>';
     try {
       const { events, canManage } = await request();
@@ -193,5 +204,5 @@
     }
   }
 
-  window.GUNPLA_EVENTS = { load, mount, card, dateLabel, timeLabel, safeLink };
+  window.GUNPLA_EVENTS = { load, mount, card, dateLabel, timeLabel, safeLink, createRequest };
 })();

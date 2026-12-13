@@ -102,15 +102,21 @@ async function main() {
   };
   const waitFor = async (expression, description) => {
     for (let attempt = 0; attempt < 100; attempt++) {
-      if (await evaluate(expression)) return;
+      try {
+        if (await evaluate(expression)) return;
+      } catch (error) {
+        if (!/context was destroyed|cannot find context/i.test(error.message)) throw error;
+      }
       await pause(100);
     }
     throw new Error(`Timed out: ${description}. Page: ${await evaluate('document.body.innerText.slice(-2200)')}`);
   };
   const navigate = async page => {
     await call('Page.navigate', { url: `${base}/${page}` });
-    await waitFor(`location.pathname === ${JSON.stringify('/' + page)} && document.readyState === 'complete' && Boolean(document.querySelector('#app > *, #mainContent'))`, page);
+    await waitFor(`location.pathname + location.search === ${JSON.stringify('/' + page)} && document.readyState === 'complete' && Boolean(document.querySelector('#app > *, #mainContent'))`, page);
   };
+  const sellerStores = 'seller-dashboard.html?view=stores';
+  const sellerDashboard = `location.pathname === '/seller-dashboard.html' && !location.search && Boolean(document.querySelector('#sellerStock'))`;
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const openAddForm = async (selector = '#addStoreBtn') => {
     await click(selector);
@@ -129,11 +135,11 @@ async function main() {
   const login = async account => {
     await navigate('login.html');
     await evaluate(`document.querySelector('#loginEmail').value=${JSON.stringify(account.email)}; document.querySelector('#loginPassword').value=${JSON.stringify(password)}; document.querySelector('#loginForm').requestSubmit();`);
-    await waitFor(`document.querySelector('#modalBody')?.textContent.toLowerCase().includes('login successful')`, 'successful browser login');
+    await waitFor(account.role === 'seller' ? sellerDashboard : `document.querySelector('#modalBody')?.textContent.toLowerCase().includes('login successful')`, 'successful browser login');
   };
   const logout = async () => {
     await click('#logoutBtn');
-    await waitFor(`!localStorage.getItem('token') && !localStorage.getItem('gunpla.account.v1')`, 'logout');
+    await waitFor(`!localStorage.getItem('token') && !localStorage.getItem('gunpla.account.v1') && Boolean(document.querySelector('.login-chip[href="login.html"]'))`, 'logout');
   };
   const screenshot = async name => {
     const data = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
@@ -198,7 +204,7 @@ async function main() {
   await logout();
 
   await login(seller);
-  await navigate('store.html');
+  await navigate(sellerStores);
   await waitFor(`Boolean(document.querySelector('#addStoreBtn'))`, 'seller store creation control');
   await openAddForm();
   await fill({ name: 'Former Seller Shop', location: 'Test Road', city: 'Baguio City' });
@@ -214,8 +220,7 @@ async function main() {
   results.push({ check: 'A role change to buyer removes store creation controls and API access', passed: true });
 
   await User.updateOne({ _id: seller._id }, { $set: { role: 'seller' } });
-  await navigate('login.html');
-  await navigate('store.html');
+  await navigate(sellerStores);
   await waitFor(`Boolean(document.querySelector('#addStoreBtn'))`, 'restored seller store creation control');
   await User.updateOne({ _id: seller._id }, { $set: { role: 'buyer' } });
   await click('#addStoreBtn');
@@ -223,8 +228,7 @@ async function main() {
   results.push({ check: 'A stale launch control cannot open the form after demotion', passed: true });
 
   await User.updateOne({ _id: seller._id }, { $set: { role: 'seller' } });
-  await navigate('login.html');
-  await navigate('store.html');
+  await navigate(sellerStores);
   await waitFor(`Boolean(document.querySelector('#addStoreBtn'))`, 'seller store creation control before focus check');
   await openAddForm();
   await User.updateOne({ _id: seller._id }, { $set: { role: 'buyer' } });
@@ -251,9 +255,10 @@ async function main() {
 
   await User.updateOne({ _id: buyer._id }, { $set: { role: 'seller' } });
   try {
-    await navigate('login.html');
-    await navigate('store.html');
-    await waitFor(`document.querySelector('#stores').getAttribute('aria-busy') === 'false'`, 'directory loaded for existing buyer session');
+    await call('Page.navigate', { url: `${base}/store.html` });
+    await waitFor(sellerDashboard, 'promoted account sent to seller dashboard with its existing token');
+    await navigate(sellerStores);
+    await waitFor(`document.querySelector('#stores').getAttribute('aria-busy') === 'false'`, 'listings loaded for promoted account');
     await evaluate(`document.querySelector('#addStoreBtn')?.click()`);
     assert.equal(await evaluate(`document.querySelector('#storeEditorTitle')?.textContent ?? null`), null,
       'The signed-in buyer interface must never open the Add a store form');
@@ -280,7 +285,7 @@ async function main() {
   await logout();
 
   await login(seller);
-  await navigate('store.html');
+  await navigate(sellerStores);
   await waitFor(`Boolean(document.querySelector('[data-store-add]'))`, 'seller first-store creation control');
   await openAddForm('[data-store-add]');
   await click('#pickStoreLocation');
@@ -315,7 +320,7 @@ async function main() {
   assert.equal(await evaluate(`document.querySelectorAll('#storeMap .leaflet-marker-icon').length`), 1);
   results.push({ check: 'Seller form persists full store details and pin; submitted HTML renders as text', passed: true });
 
-  await navigate('store.html');
+  await navigate(sellerStores);
   await waitFor(`document.querySelector('.store-card h3')?.textContent === 'Browser Hobby Shop'`, 'store survives page reload');
   await evaluate(`document.querySelector('#storeSearch').value='no-match'; document.querySelector('#storeSearch').dispatchEvent(new Event('input',{bubbles:true}))`);
   assert.equal(await evaluate(`document.querySelectorAll('.store-card').length`), 0);
@@ -361,6 +366,14 @@ async function main() {
   }
   results.push({ check: 'Address-only store saves without fake coordinates and provides navigation', passed: true });
 
+  const buyerListing = await Store.create({ name: 'Other Account Shop', location: '2 Test Road', city: 'Baguio City', ownerId: buyer._id });
+  await navigate(sellerStores);
+  await waitFor(`document.querySelector('#stores')?.getAttribute('aria-busy') === 'false'`, 'only owned listings loaded');
+  assert.equal(await evaluate(`document.querySelectorAll('.store-card').length`), 2);
+  assert.equal(await evaluate(`document.querySelector('#stores').textContent.includes('Other Account Shop')`), false);
+  await Store.deleteOne({ _id: buyerListing._id });
+  results.push({ check: 'The seller workspace lists only its own stores', passed: true });
+
   await logout();
   await login(buyer);
   await navigate('store.html');
@@ -371,7 +384,7 @@ async function main() {
 
   await logout();
   await login(seller);
-  await navigate('store.html');
+  await navigate(sellerStores);
   await waitFor(`document.querySelectorAll('.store-delete-btn').length === 2`, 'owner deletion controls');
   for (let remaining = 2; remaining > 0; remaining--) {
     await click('.store-delete-btn');
@@ -389,7 +402,7 @@ async function main() {
     let held = false;
     window.fetch = async (...args) => {
       const response = await originalFetch(...args);
-      if (!held && String(args[0]).endsWith('/api/stores') && (!args[1]?.method || args[1].method === 'GET')) {
+      if (!held && String(args[0]).endsWith('/api/stores/mine') && (!args[1]?.method || args[1].method === 'GET')) {
         held = true;
         const snapshot = await response.text();
         await new Promise(resolve => { window.releaseInitialStoreRead = resolve; });
@@ -399,7 +412,7 @@ async function main() {
       return response;
     };
   })();` });
-  await navigate('store.html');
+  await navigate(sellerStores);
   await call('Page.removeScriptToEvaluateOnNewDocument', { identifier: delayedReadScript.identifier });
   await waitFor(`typeof window.releaseInitialStoreRead === 'function' && Boolean(document.querySelector('#addStoreBtn'))`, 'captured initial empty store response and verified seller');
   await openAddForm();

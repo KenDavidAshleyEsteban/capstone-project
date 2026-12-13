@@ -4,12 +4,19 @@
   const DATA = window.GUNPLA_DATA;
   const app = document.getElementById("app");
   const page = document.body.dataset.page || "home";
+  const session = window.GUNPLA_SESSION;
+  const { api: API, currentAccount, sellerHome } = session;
+  const sellerProducts = `${sellerHome}?view=products`;
+  const sellerStores = `${sellerHome}?view=stores`;
+  const sellerRegistration = `${sellerHome}?registration=pending`;
+  const pendingSellerKey = "gunpla.sellerRegistration";
+  const params = new URLSearchParams(location.search);
+  const sellerView = params.get("view");
 
   const keys = {
     receipts: "gunpla.receipts.v1",
     transactions: "gunpla.transactions.v1",
     redemptions: "gunpla.redemptions.v1",
-    account: "gunpla.account.v1",
     inventory: "gunpla.inventory.v1",
     reservations: "gunpla.reservations.v1",
     sellerOffers: "gunpla.sellerOffers.v1"
@@ -33,10 +40,6 @@
     buyer: "Buyer",
     seller: "Seller"
   };
-  const accountRoles = ["buyer", "seller", "admin"];
-  const API = window.GUNPLA_API_URL || (location.protocol === "file:" || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
-    ? "http://localhost:5000/api"
-    : "https://capstone-project-35cd.onrender.com/api");
   let navOutsideCloseBound = false;
   let activeStockMonitor;
   let drawPublicProducts;
@@ -46,81 +49,22 @@
   const reservationRequests = new Map();
   const sellerRevenueSettings = { period: "daily", days: 28 };
 
-  function normalizeAccountRole(role) {
-    const normalized = String(role || "").trim().toLowerCase();
-    return accountRoles.includes(normalized) ? normalized : null;
-  }
-
-  function decodeToken(token) {
-    if (!token) return null;
-
-    try {
-      const payload = token.split(".")[1];
-      if (!payload) return null;
-
-      const normalized = payload.replace(/-/g, "+").replace(/_/g, "/");
-      const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), "=");
-      const json = decodeURIComponent(
-        atob(padded)
-          .split("")
-          .map((char) => `%${(`00${char.charCodeAt(0).toString(16)}`).slice(-2)}`)
-          .join("")
-      );
-
-      return JSON.parse(json);
-    } catch {
-      return null;
-    }
-  }
-
-  function currentAccount() {
-    const saved = read(keys.account, null);
-    const token = saved?.token || localStorage.getItem("token");
-    const decoded = decodeToken(token);
-
-    if (token && !decoded) {
-      localStorage.removeItem(keys.account);
-      localStorage.removeItem("token");
-      return null;
-    }
-
-    const role = normalizeAccountRole(decoded?.role) || normalizeAccountRole(saved?.role);
-
-    if (decoded?.exp && decoded.exp * 1000 <= Date.now()) {
-      localStorage.removeItem(keys.account);
-      localStorage.removeItem("token");
-      return null;
-    }
-
-    if (!role || !token) return null;
-
-    return {
-      id: String(decoded?.id || saved?.id || ""),
-      email: saved?.email || decoded?.email || "",
-      username: saved?.username || "",
-      storeName: saved?.storeName || "",
-      storeLocation: saved?.storeLocation || "",
-      role,
-      token
-    };
-  }
-
   function currentRole() {
     return currentAccount()?.role || "guest";
   }
 
   function roleHome(role) {
     if (role === "admin") return "admin-dashboard.html";
-    if (role === "seller") return "admin-dashboard.html";
     return "discover.html";
   }
 
   function signOut() {
+    const seller = currentRole() === "seller";
     clearBuyerState();
     app.replaceChildren();
-    localStorage.removeItem(keys.account);
-    localStorage.removeItem("token");
-    window.location.href = "login.html";
+    session.clear();
+    if (seller) window.location.replace("index.html");
+    else window.location.href = "login.html";
   }
 
   function accountChip() {
@@ -220,7 +164,8 @@
 
   function navItem(id, label, href, role = "") {
     const roleAttr = role ? ` role="${role}"` : "";
-    return `<a class="${page === id ? "active" : ""}" href="${href}"${roleAttr}>${label}</a>`;
+    const activePage = page === "seller" && ["products", "stores", "events"].includes(sellerView) ? `seller-${sellerView}` : page;
+    return `<a class="${activePage === id ? "active" : ""}" href="${href}"${roleAttr}>${label}</a>`;
   }
 
   function navMenu(id, label, items) {
@@ -249,6 +194,21 @@
 
   function visibleNavItems() {
     const role = currentRole();
+    if (role === "seller") {
+      return [
+        navItem("seller", "Dashboard", sellerHome),
+        navItem("seller-products", "Manage products", sellerProducts),
+        navItem("seller-stores", "Store listings", sellerStores),
+        navItem("seller-events", "My events", `${sellerHome}?view=events`),
+        navMenu("seller-analytics", "Analytics", [
+          { id: "seller-predictions", label: "Predictions", href: `${sellerHome}#sellerPredictions` },
+          { id: "seller-offers", label: "Offers & Services", href: `${sellerHome}#sellerOffers` },
+          { id: "seller-stock", label: "Stock Control", href: `${sellerHome}#sellerStock` },
+          { id: "seller-insights", label: "Insights", href: `${sellerHome}#sellerInsights` }
+        ])
+      ].join("");
+    }
+
     const publicLinks = [
       { id: "home", label: "Home", href: "index.html" },
       { id: "discover", label: "Discover", href: "discover.html" },
@@ -262,19 +222,9 @@
       { id: "points", label: "Points", href: "points.html" },
       { id: "rewards", label: "Rewards", href: "rewards.html" }
     ];
-    const sellerLinks = [
-      { id: "catalog", label: "Manage products", href: "admin-dashboard.html" },
-      { id: "seller", label: "Dashboard", href: "seller-dashboard.html" },
-      { id: "seller-predictions", label: "Predictions", href: "seller-dashboard.html#sellerPredictions" },
-      { id: "seller-offers", label: "Offers & Services", href: "seller-dashboard.html#sellerOffers" },
-      { id: "seller-stock", label: "Stock Control", href: "seller-dashboard.html#sellerStock" },
-      { id: "seller-insights", label: "Insights", href: "seller-dashboard.html#sellerInsights" }
-    ];
-
     const items = publicLinks.map((item) => navItem(item.id, item.label, item.href));
 
     if (role === "buyer") items.push(navMenu("buyer", "Buyer", buyerLinks));
-    if (role === "seller") items.push(navMenu("seller", "Seller", sellerLinks));
     if (role === "admin") {
       items.push(navItem("admin", "Admin dashboard", "admin-dashboard.html"));
       items.push(navItem("video-review", "Video review", "video-review.html"));
@@ -288,10 +238,11 @@
     stopScanner();
     activeStockMonitor?.stop();
     activeStockMonitor = null;
+    const isSeller = currentRole() === "seller";
     app.innerHTML = `
       <header class="topbar">
         <div class="nav-wrap">
-          <a class="brand" href="index.html"><b><span>GUNPLA</span> HUB</b><small>Baguio builders network</small></a>
+          <a class="brand" href="${isSeller ? sellerHome : "index.html"}"><b><span>GUNPLA</span> HUB</b><small>${isSeller ? "Seller dashboard" : "Baguio builders network"}</small></a>
           <button class="menu-btn" id="menuBtn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="navLinks">☰</button>
           <nav class="nav-links" id="navLinks" aria-label="Main navigation">
             ${visibleNavItems()}
@@ -1184,7 +1135,7 @@
       storeOwner = dashboard.user;
     } catch (error) {
       if (currentAccount()?.token !== sellerAccount.token || error.code === "ACCOUNT_CHANGED") return;
-      shell(`<section class="info-card dark"><h2>Unable to load your store inventory</h2><p>Check your connection and sign in again if your session expired.</p><a class="primary-btn" href="admin-dashboard.html">Open product catalog</a></section>`);
+      shell(`<section class="info-card dark"><h2>Unable to load your store inventory</h2><p>Check your connection and sign in again if your session expired.</p><a class="primary-btn" href="${sellerProducts}">Open product catalog</a></section>`);
       return;
     }
 
@@ -1272,7 +1223,7 @@
         </div>
 
         <div class="seller-actions">
-          <a class="primary-btn" href="admin-dashboard.html">Add & edit products</a>
+          <a class="primary-btn" href="${sellerProducts}">Add & edit products</a>
           <a class="ghost-btn" href="#sellerPredictions">View predictions</a>
           <a class="primary-btn" href="#sellerSales">Record completed sale</a>
         </div>
@@ -1449,57 +1400,6 @@
             <li><b>Inventory risk:</b> ${lowStockProducts.length ? `${lowStockProducts.length} products need attention` : "Stock levels are balanced"}</li>
             <li><b>Promotion idea:</b> Bundle tools with HG kits for beginner buyers.</li>
           </ul>
-        </article>
-      </section>
-
-      <section class="section-head">
-        <div>
-          <p class="kicker">Capstone features</p>
-          <h2>Seller page covers the complete platform flow</h2>
-        </div>
-      </section>
-
-      <section class="seller-feature-grid">
-        <article>
-          <span>01</span>
-          <h3>Product catalog</h3>
-          <p>Manage product names, grades, skill level, prices, tags, and product visibility.</p>
-          <a href="discover.html">Open catalog</a>
-        </article>
-
-        <article>
-          <span>02</span>
-          <h3>Inventory visibility</h3>
-          <p>Show available, low-stock, pre-order, restock soon, and out-of-stock labels.</p>
-          <a href="store.html">Open stores</a>
-        </article>
-
-        <article>
-          <span>03</span>
-          <h3>Reservations</h3>
-          <p>Track buyer reservations and pre-orders created from product browsing.</p>
-          <a href="receipts.html">Open receipts</a>
-        </article>
-
-        <article>
-          <span>04</span>
-          <h3>QR receipts</h3>
-          <p>Use QR confirmation as a transaction record and source of seller analytics.</p>
-          <a href="scanqr.html">Open scanner</a>
-        </article>
-
-        <article>
-          <span>05</span>
-          <h3>Points and rewards</h3>
-          <p>Measure buyer engagement through loyalty claims and reward redemptions.</p>
-          <a href="rewards.html">Open rewards</a>
-        </article>
-
-        <article>
-          <span>06</span>
-          <h3>Events and community</h3>
-          <p>Connect local events to demand signals for beginner kits, tools, and supplies.</p>
-          <a href="events.html">Open events</a>
         </article>
       </section>
 
@@ -1726,31 +1626,94 @@
     activeStockMonitor.start();
   }
 
-  function saveAuthenticatedAccount(data, fallback = {}) {
-    const user = data?.user || {};
-    const decoded = decodeToken(data?.token);
-    const id = String(decoded?.id || user.id || user._id || fallback.id || "");
-    if (!id || !decoded) throw new Error("The server returned an invalid session. Please sign in again.");
-    const role = normalizeAccountRole(user.role) || normalizeAccountRole(fallback.role) || "buyer";
-    const account = {
-      id,
-      username: user.username || fallback.username || "",
-      email: user.email || fallback.email || "",
-      storeName: user.storeName || fallback.storeName || "",
-      storeLocation: user.storeLocation || fallback.storeLocation || "",
-      role,
-      token: data.token
-    };
-
-    clearBuyerState();
-    write(keys.account, account);
-    localStorage.setItem("token", data.token);
-    return account;
-  }
-
   function responseMessage(data, fallback) {
     if (typeof data === "string") return data;
     return data?.message || fallback;
+  }
+
+  function renderSellerPage() {
+    if (currentRole() !== "seller" && params.get("registration") === "pending") {
+      const pending = JSON.parse(sessionStorage.getItem(pendingSellerKey)) || {};
+      shell(`
+        <section class="auth-card access-card">
+          <div><h1>Verify your seller email</h1><p>Use the link in your email, then sign in to start managing your store.</p>
+            <div class="access-actions"><a class="primary-btn" href="login.html">Sign in</a></div>
+          </div>
+          ${verificationForm()}
+        </section>`);
+      bindVerificationRecovery()(pending.email, "", Math.ceil((pending.resendAt - Date.now()) / 1000));
+      return;
+    }
+
+    if (!requirePageAccess(["seller"])) return;
+    if (sellerView === "products") {
+      byId("catalogStyles").media = "all";
+      window.GUNPLA_CATALOG(app, { seller: true, signOut });
+    } else if (sellerView === "events") {
+      shell('<div id="eventManager"></div>');
+      window.GUNPLA_EVENT_MANAGER.mountSeller({ container: byId("eventManager"), api: API, account: currentAccount() });
+    } else if (sellerView === "stores") {
+      shell(`${titleBlock("Seller dashboard", "Store listings", "Manage your listings and map pins.")}<div id="storeDirectory"></div>`);
+      window.GUNPLA_STORES.mount({ container: byId("storeDirectory"), api: API, getAccount: currentAccount, ownListings: true });
+    } else {
+      renderSeller();
+    }
+  }
+
+  function verificationForm() {
+    return `
+  <section class="verification-recovery" id="verificationRecovery" hidden aria-labelledby="verificationTitle">
+    <h2 id="verificationTitle">Verify your email</h2>
+    <p>Check your inbox and spam folder for your verification link. If delivery failed or the link expired, request another email here.</p>
+    <form class="auth-form" id="resendVerificationForm"><label>Email<input required type="email" id="verificationEmail" autocomplete="email" placeholder="builder@email.com"></label><button class="ghost-btn" type="submit" id="resendVerificationBtn">Resend verification email</button></form>
+    <p id="verificationStatus" role="status" aria-live="polite"></p>
+  </section>`;
+  }
+
+  function bindVerificationRecovery() {
+    let retryAvailableAt = 0;
+    let cooldownTimer;
+    const recoveryForm = byId("resendVerificationForm");
+    const updateResend = () => {
+      if (!recoveryForm.isConnected) { clearInterval(cooldownTimer); return; }
+      const remaining = Math.max(0, Math.ceil((retryAvailableAt - Date.now()) / 1000));
+      const button = byId("resendVerificationBtn");
+      button.disabled = remaining > 0;
+      button.textContent = remaining ? `Resend available in ${remaining}s` : "Resend verification email";
+      if (!remaining) { clearInterval(cooldownTimer); cooldownTimer = null; }
+    };
+    const showVerification = (email, message, retryAfterSeconds = 0) => {
+      byId("verificationRecovery").hidden = false;
+      byId("verificationEmail").value = email || "";
+      byId("verificationStatus").textContent = message;
+      retryAvailableAt = Date.now() + Math.max(0, Number(retryAfterSeconds) || 0) * 1000;
+      clearInterval(cooldownTimer);
+      updateResend();
+      if (retryAvailableAt > Date.now()) cooldownTimer = setInterval(updateResend, 1000);
+    };
+    byId("resendVerificationForm").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const button = byId("resendVerificationBtn");
+      if (button.disabled) return;
+      button.disabled = true;
+      button.textContent = "Sending…";
+      byId("verificationStatus").textContent = "Requesting a verification email…";
+      const email = byId("verificationEmail").value.trim();
+      try {
+        const response = await fetch(`${API}/auth/resend-verification`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email }), signal: AbortSignal.timeout(20000)
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!form.isConnected) return;
+        showVerification(email, responseMessage(data, response.ok ? "If this account needs verification, a new email has been sent." : "Unable to send verification email. Try again."), data.retryAfterSeconds ?? (response.ok ? 60 : 0));
+      } catch {
+        if (form.isConnected) showVerification(email, "Unable to contact the server. You can retry sending the verification email.");
+      }
+    });
+
+    return showVerification;
   }
 
   function renderAuth() {
@@ -1799,12 +1762,7 @@
             <button class="primary-btn" type="submit">Create account</button>
           </form>
           <p class="auth-status" id="authStatus" role="status" aria-live="polite"></p>
-          <section class="verification-recovery" id="verificationRecovery" hidden aria-labelledby="verificationTitle">
-            <h2 id="verificationTitle">Verify your email</h2>
-            <p>Check your inbox and spam folder for your verification link. If delivery failed or the link expired, request another email here.</p>
-            <form class="auth-form" id="resendVerificationForm"><label>Email<input required type="email" id="verificationEmail" autocomplete="email" placeholder="builder@email.com"></label><button class="ghost-btn" type="submit" id="resendVerificationBtn">Resend verification email</button></form>
-            <p id="verificationStatus" role="status" aria-live="polite"></p>
-          </section>
+          ${verificationForm()}
         </div>
       </section>
     `);
@@ -1812,54 +1770,12 @@
     byId("authLogout")?.addEventListener("click", signOut);
     byId("guestAccess")?.addEventListener("click", () => {
       clearBuyerState();
-      localStorage.removeItem(keys.account);
-      localStorage.removeItem("token");
+      session.clear();
     });
 
     const authStatus = byId("authStatus");
-    if (new URLSearchParams(location.search).get("verified") === "true") authStatus.textContent = "Email verified. You can now log in.";
-    let retryAvailableAt = 0;
-    let cooldownTimer;
-    const recoveryForm = byId("resendVerificationForm");
-    const updateResend = () => {
-      if (!recoveryForm.isConnected) { clearInterval(cooldownTimer); return; }
-      const remaining = Math.max(0, Math.ceil((retryAvailableAt - Date.now()) / 1000));
-      const button = byId("resendVerificationBtn");
-      button.disabled = remaining > 0;
-      button.textContent = remaining ? `Resend available in ${remaining}s` : "Resend verification email";
-      if (!remaining) { clearInterval(cooldownTimer); cooldownTimer = null; }
-    };
-    const showVerification = (email, message, retryAfterSeconds = 0) => {
-      byId("verificationRecovery").hidden = false;
-      byId("verificationEmail").value = email || "";
-      byId("verificationStatus").textContent = message;
-      retryAvailableAt = Date.now() + Math.max(0, Number(retryAfterSeconds) || 0) * 1000;
-      clearInterval(cooldownTimer);
-      updateResend();
-      if (retryAvailableAt > Date.now()) cooldownTimer = setInterval(updateResend, 1000);
-    };
-    byId("resendVerificationForm").addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const form = event.currentTarget;
-      const button = byId("resendVerificationBtn");
-      if (button.disabled) return;
-      button.disabled = true;
-      button.textContent = "Sending…";
-      byId("verificationStatus").textContent = "Requesting a verification email…";
-      const email = byId("verificationEmail").value.trim();
-      try {
-        const response = await fetch(`${API}/auth/resend-verification`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email }), signal: AbortSignal.timeout(20000)
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!form.isConnected) return;
-        showVerification(email, responseMessage(data, response.ok ? "If this account needs verification, a new email has been sent." : "Unable to send verification email. Try again."), data.retryAfterSeconds ?? (response.ok ? 60 : 0));
-      } catch {
-        if (form.isConnected) showVerification(email, "Unable to contact the server. You can retry sending the verification email.");
-      }
-    });
-
+    if (params.get("verified") === "true") authStatus.textContent = "Email verified. You can now log in.";
+    const showVerification = bindVerificationRecovery();
     const syncSellerRegisterFields = () => {
       const isSeller = byId("registerRole")?.value === "seller";
       const sellerFields = byId("sellerRegisterFields");
@@ -1919,7 +1835,13 @@
           return;
         }
 
-        const account = saveAuthenticatedAccount(data, data.user);
+        clearBuyerState();
+        const account = session.save(data);
+        if (account.role === "seller") {
+          sessionStorage.removeItem(pendingSellerKey);
+          session.enforceRoute();
+          return;
+        }
         renderAuth();
         openModal(`<h2>${roleLabels[account.role]} login successful</h2><p>Your ${account.role} access is active.</p><a class="primary-btn" href="${roleHome(account.role)}">Continue</a>`);
       } catch (error) {
@@ -1968,6 +1890,15 @@
           return;
         }
 
+        if (payload.role === "seller") {
+          sessionStorage.setItem(pendingSellerKey, JSON.stringify({
+            email: data.email || payload.email,
+            resendAt: Date.now() + (data.retryAfterSeconds ?? 60) * 1000
+          }));
+          location.replace(sellerRegistration);
+          return;
+        }
+
         authStatus.textContent = responseMessage(data, "Account created. Check your email to verify it before logging in.");
         showVerification(data.email || payload.email, "Check your inbox and spam folder for your verification link.", data.retryAfterSeconds ?? 60);
         byId("loginEmail").value = payload.email;
@@ -1991,7 +1922,7 @@
     scan: renderScan,
     points: renderPoints,
     rewards: renderRewards,
-    seller: renderSeller,
+    seller: renderSellerPage,
     "video-review": renderVideoReview,
     login: renderAuth
   };
@@ -2060,15 +1991,9 @@
       event.target.src = "images/product-placeholder.svg";
     }
   }, true);
-  window.addEventListener("storage", (event) => {
-    if (event.key !== null && ![keys.account, "token"].includes(event.key)) return;
+  session.ready.then((allowed) => {
+    if (!allowed) return;
     clearBuyerState();
-    app.replaceChildren();
-    window.location.reload();
+    startPage();
   });
-  window.addEventListener("pageshow", (event) => {
-    if (event.persisted) { clearBuyerState(); startPage(); }
-  });
-  clearBuyerState();
-  startPage();
 })();

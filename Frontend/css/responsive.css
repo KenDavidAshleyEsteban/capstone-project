@@ -266,7 +266,6 @@
   .seller-command,
   .seller-grid,
   .seller-metric-grid,
-  .seller-feature-grid,
   .seller-offer-form,
   .seller-offer-grid {
     grid-template-columns: 1fr;

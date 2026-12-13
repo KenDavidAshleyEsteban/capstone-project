@@ -1,6 +1,6 @@
 # Gunpla Hub
 
-Store owners and admins can manage products at `/admin-dashboard.html`. The catalog supports adding and editing kits, price and stock changes, photo uploads or URLs, search, filters, and pagination. Products and uploaded photos are saved in MongoDB and loaded by the public home and discovery pages.
+Sellers manage products in **Seller Dashboard → Manage products**. Admins manage products at `/admin-dashboard.html`. The catalog supports adding and editing kits, price and stock changes, photo uploads or URLs, search, filters, and pagination. Products and uploaded photos are saved in MongoDB and loaded by the public home and discovery pages.
 
 ## Run locally
 
@@ -8,7 +8,9 @@ Store owners and admins can manage products at `/admin-dashboard.html`. The cata
 2. In `Backend`, run `npm ci`.
 3. Copy `Backend/.env.example` to `Backend/.env`. Set `MONGODB_URI` and a long random `JWT_SECRET`. Keep the supplied local `EMAIL_MODE=file`, `BACKEND_URL=http://127.0.0.1:5000`, and `FRONTEND_URL=http://127.0.0.1:5000` settings for local development.
 4. Run `npm start` from `Backend`.
-5. Open `http://127.0.0.1:5000/login.html`. Register a buyer or seller, open the verification link from the newest matching message in `.tmp/email-outbox/*.json`, then log in. File mode saves private development messages without sending email. Sellers provide a store name and location and can open the product dashboard after verification.
+5. Open `http://127.0.0.1:5000/login.html`. Register a buyer or seller, open the verification link from the newest matching message in `.tmp/email-outbox/*.json`, then log in. File mode saves private development messages without sending email. Seller registration opens the dashboard's verification screen. After email verification, seller sign-in opens `/seller-dashboard.html`.
+
+Signed-in sellers use the Seller Dashboard for analytics, product management, store listings, and events. The frontend verifies the current account role before rendering a page and redirects sellers from other frontend routes. Signing out reopens the public home page.
 
 To create the first admin, set `ADMIN_EMAIL`, `ADMIN_USERNAME`, and a strong `ADMIN_PASSWORD` in `.env`, then run `npm run seed:admin`. This does not replace an existing admin or reset its password. Remove the seeding password from `.env` afterward. The old seed script included a database credential in source control; rotate that credential if it is still active.
 
@@ -69,17 +71,21 @@ The guide uses the supplied grade photos in equally sized frames, an interactive
 
 ## Community event details
 
+Verified sellers open **Seller Dashboard → My events** to publish, edit, or cancel their own events. The first visit opens the creation form if the seller has no events. **Cancel event** asks for confirmation, marks the public listing as cancelled, and closes new RSVPs while preserving the event details and existing reservations.
+
+The server records the signed-in creator’s account ID when publishing an event. `GET /api/events/mine` returns that seller’s listings. Edits and cancellations check ownership and the event revision together. Admins manage all events, including samples and older listings without a recorded creator. Only admins can view attendee identities.
+
 The Events page includes search and event-type filters. Each listing shows a full date, start/end time in Philippine time, venue/address and directions, and admission fee. Expand **View full event details** for activities, what to bring, included materials, audience, capacity, registration deadline/link, accessibility, organizer contacts, rules, and cancellation/refund policy.
 
 Events and RSVPs are stored in MongoDB. On first startup, the server initializes an empty events collection with the unconfirmed samples in `Backend/data/sampleEvents.json`; subsequent startups preserve admin edits. The Events page loads `/api/events` and shows an error/retry state if the API cannot be reached. Existing browser-only event interests are not imported as reservations.
 
 Sign in as an admin and open **Events → Add event** or **Edit event** to manage all event details. Confirmed events require a date, start/end times in Philippine time, venue/address, organizer, PHP admission fee (`0` for free), and capacity (1–10,000). Missing sample details display **To be announced**, and sample/cancelled/past events cannot accept new RSVPs. An optional registration deadline closes at the end of that Philippine calendar day; booking always closes when the event starts. Admins can view attendee usernames and RSVP timestamps. Event edits use a revision check and cannot reduce capacity below the current RSVP count.
 
-Buyers and sellers use **RSVP · Going** to reserve one seat or **Cancel RSVP** to release it. The server verifies the current account from the database, saves one RSVP per account per event, checks deadlines and available seats, and prevents concurrent requests from overbooking. Repeating the same action is safe, including after a lost response. Reservations survive reloads and sign-ins on other devices. Public responses include attendance totals and only the current account's RSVP; attendee identities are available only to admins. These atomic event updates work on standalone MongoDB as well as replica sets. Any admission fee or additional registration requirement is arranged directly with the organizer.
+Buyers use **RSVP · Going** to reserve one seat or **Cancel RSVP** to release it. The server verifies the current account from the database, saves one RSVP per account per event, checks deadlines and available seats, and prevents concurrent requests from overbooking. Repeating the same action is safe, including after a lost response. Reservations survive reloads and sign-ins on other devices. Public responses include attendance totals and only the current account's RSVP; attendee identities are available only to admins. These atomic event updates work on standalone MongoDB as well as replica sets. Any admission fee or additional registration requirement is arranged directly with the organizer.
 
 ## Build video uploads and admin review
 
-Buyers and sellers submit MP4, WebM, or Ogg files up to 100 MB from the beginner guide. The uploader shows transfer progress, then reports **Pending admin review** after the server finishes saving and validating the file. **My uploads** shows the filename, uploader, submission date, size, current status, and review notes. Videos and metadata are stored centrally in MongoDB/GridFS rather than only in the browser. Existing browser-only videos must be submitted again; they are not automatically published.
+Buyers submit MP4, WebM, or Ogg files up to 100 MB from the beginner guide. The uploader shows transfer progress, then reports **Pending admin review** after the server finishes saving and validating the file. **My uploads** shows the filename, uploader, submission date, size, current status, and review notes. Videos and metadata are stored centrally in MongoDB/GridFS rather than only in the browser. Existing browser-only videos must be submitted again; they are not automatically published.
 
 Admins open **Product dashboard → Review build videos** (`/video-review.html`) to filter uploads by status, preview private submissions, and approve or reject them. Rejections require a reason. Each decision records the reviewer, time, note, and an audit-history entry. Only approved videos and their content are public. An owner can withdraw a video, and an admin can reject a previously approved video to unpublish it. Authenticated previews stay private; public playback supports byte ranges. File type/size checks and upload failures are enforced on the server. No external file-storage key is needed.
 
@@ -87,7 +93,7 @@ Restart the backend after pulling these changes: `server.js` now runs the same E
 
 ## Verification
 
-The public Stores page (`/store.html`) starts with an empty directory and loads saved listings from `/api/stores`. Only verified sellers signed in as sellers can add listings with store names, full addresses, city/province, barangay, descriptions, specialties, contact details, websites/social pages, and opening hours. Name, address, and city are required. An optional map pin can be entered as latitude/longitude or picked on the map. Submitted details are public and saved in MongoDB; the contributor can edit or remove their listings, and admins can manage any listing. Editing or deleting requires the current revision to prevent overwriting another change. Directory entries are separate from seller accounts and catalog ownership. No example shops or ratings are supplied.
+The public Stores page (`/store.html`) starts with an empty directory and loads saved listings from `/api/stores`. Verified sellers add and manage their own listings in **Seller Dashboard → Store listings**. Listings support full addresses, barangay, descriptions, specialties, contact details, websites, and opening hours. Name, address, and city are required. Sellers can enter latitude and longitude or pick a location on the map. The directory publishes the saved listings, and admins can manage them from the Stores page. Editing or deleting requires the current revision to prevent overwriting another change. Directory entries are separate from seller accounts and catalog ownership. No example shops or ratings are supplied.
 
 Search filters store cards and map pins together. **Show all stores** clears the search. Google Maps directions use the submitted address, and Street View links are available for stores with coordinates. Leaflet 1.9.4 and its assets are bundled in `Frontend/vendor/leaflet`. OpenStreetMap tiles require internet access; address and directions links remain usable if tiles cannot load. The initial map view is Baguio, and saved pins determine the displayed area. See the [Leaflet setup guide](https://leafletjs.com/examples/quick-start/), [OpenStreetMap tile policy](https://operations.osmfoundation.org/policies/tiles/), and [Google Maps URL documentation](https://developers.google.com/maps/documentation/urls/get-started).
 

@@ -2,6 +2,7 @@ const User = require("../models/User");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
+const { isObjectIdOrHexString } = require("mongoose");
 const sendEmail = require("../utils/sendEmail");
 const { accountInputError, emailIsValid } = require("../utils/accountValidation");
 const { emailConfig } = require("../config/environment");
@@ -173,6 +174,16 @@ exports.resendVerification = async (req, res) => {
    console.error('Verification resend failed:', error.name);
    res.status(500).json({ message: 'Unable to resend verification. Please try again.' });
  }
+};
+
+exports.session = async (req, res, next) => {
+  try {
+    const user = isObjectIdOrHexString(req.user.id) && await User.findById(req.user.id);
+    if (!user?.isVerified) return res.status(401).json({ message: 'Your session is no longer available. Sign in again.' });
+    res.set('Cache-Control', 'no-store').json({ user: publicUser(user) });
+  } catch (error) {
+    next(error);
+  }
 };
 
 exports.login = async (req, res) => {

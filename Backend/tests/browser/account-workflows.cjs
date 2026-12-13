@@ -26,7 +26,7 @@ async function main() {
     replSet: { count: 1, storageEngine: 'wiredTiger' }
   });
   await mongoose.connect(replica.getUri(), { dbName: `gunpla_browser_test_${Date.now()}_${process.pid}` });
-  await Promise.all(['User', 'Product', 'Sale', 'Reservation', 'BuyerReceipt', 'LoyaltyWallet', 'PointClaim', 'RewardRedemption']
+  await Promise.all(['User', 'Product', 'Sale', 'Reservation', 'BuyerReceipt', 'LoyaltyWallet', 'PointClaim', 'RewardRedemption', 'Event']
     .map(name => require(`../../models/${name}`).init()));
   server = require('../../app').listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
@@ -105,29 +105,41 @@ async function main() {
   };
   const waitFor = async (expression, description) => {
     for (let attempt = 0; attempt < 100; attempt++) {
-      if (await evaluate(expression)) return;
+      try {
+        if (await evaluate(expression)) return;
+      } catch (error) {
+        if (!/context was destroyed|cannot find context/i.test(error.message)) throw error;
+      }
       await pause(100);
     }
     throw new Error(`Timed out: ${description}. Page: ${await evaluate('document.body.innerText.slice(-1800)')}`);
   };
   const navigate = async page => {
     await call('Page.navigate', { url: `${base}/${page}` });
-    await waitFor(`location.pathname === ${JSON.stringify('/' + page)} && document.readyState === 'complete' && Boolean(document.querySelector('#app > *'))`, page);
+    await waitFor(`location.pathname + location.search === ${JSON.stringify('/' + page)} && document.readyState === 'complete' && Boolean(document.querySelector('#app > *'))`, page);
   };
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const sellerDashboard = `location.pathname === '/seller-dashboard.html' && !location.search && !location.hash && Boolean(document.querySelector('#sellerStock'))`;
   const login = async account => {
     await navigate('login.html');
     await evaluate(`document.querySelector('#loginEmail').value=${JSON.stringify(account.email)}; document.querySelector('#loginPassword').value=${JSON.stringify(password)}; document.querySelector('#loginForm').requestSubmit();`);
-    await waitFor(`document.querySelector('#modalBody')?.textContent.toLowerCase().includes('login successful')`, 'successful browser login');
+    await waitFor(account.role === 'seller' ? sellerDashboard : `document.querySelector('#modalBody')?.textContent.toLowerCase().includes('login successful')`, 'successful browser login');
   };
   const logout = async () => {
     await click('#logoutBtn');
-    await waitFor(`!localStorage.getItem('token') && !localStorage.getItem('gunpla.account.v1')`, 'logout');
+    await waitFor(`!localStorage.getItem('token') && !localStorage.getItem('gunpla.account.v1') && Boolean(document.querySelector('.login-chip[href="login.html"]'))`, 'logout');
   };
   await call('Page.enable');
   await call('Runtime.enable');
   await call('Network.enable');
-  await call('Page.addScriptToEvaluateOnNewDocument', { source: "window.GUNPLA_API_URL=location.origin+'/api';" });
+  await call('Page.addScriptToEvaluateOnNewDocument', { source: `
+    window.GUNPLA_API_URL = location.origin + '/api';
+    if (sessionStorage.getItem('watchSellerRoutes') && location.pathname !== '/seller-dashboard.html') {
+      new MutationObserver(() => {
+        if (document.querySelector('#app > *, .sidebar')) sessionStorage.setItem('sellerRouteRendered', location.pathname);
+      }).observe(document, { childList: true, subtree: true });
+    }
+  ` });
   await call('Network.setBlockedURLs', { urls: ['*://*.tile.openstreetmap.org/*'] });
   await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
 
@@ -142,9 +154,49 @@ async function main() {
   assert.equal(summary.balance, 0);
   results.push({ check: 'Browser reservation holds stock without creating receipt or points', passed: true });
   await logout();
+  await navigate('index.html?history=back');
+  await navigate('discover.html?history=forward');
   await login(seller);
-  await navigate('seller-dashboard.html');
+  await evaluate(`sessionStorage.setItem('watchSellerRoutes', 'true')`);
+  assert.equal(await evaluate(`Array.from(document.querySelectorAll('#app a')).every(link => link.pathname === '/seller-dashboard.html')`), true);
+  assert.equal(await evaluate(`document.querySelector('.brand').pathname`), '/seller-dashboard.html');
+  results.push({ check: 'Seller login opens a dashboard with seller-only links', passed: true });
+
+  const { entries } = await call('Page.getNavigationHistory');
+  for (const suffix of ['index.html?history=back', 'discover.html?history=forward']) {
+    const entry = entries.find(item => item.url === `${base}/${suffix}`);
+    const previousDocument = await evaluate('performance.timeOrigin');
+    await call('Page.navigateToHistoryEntry', { entryId: entry.id });
+    await waitFor(`performance.timeOrigin !== ${previousDocument} && ${sellerDashboard}`, `seller blocked from history entry ${suffix}`);
+  }
+  for (const page of ['', 'index.html', 'discover.html', 'beginner-guide.html', 'store.html', 'events.html', 'receipts.html', 'scanqr.html', 'points.html', 'rewards.html', 'login.html', 'admin-dashboard.html', 'video-review.html']) {
+    const previousDocument = await evaluate('performance.timeOrigin');
+    await call('Page.navigate', { url: `${base}/${page}` });
+    await waitFor(`performance.timeOrigin !== ${previousDocument} && ${sellerDashboard}`, `seller blocked from /${page}`);
+  }
+  const previousDocument = await evaluate('performance.timeOrigin');
+  await evaluate(`history.pushState({}, '', '/discover.html');`);
+  await waitFor(`performance.timeOrigin !== ${previousDocument} && ${sellerDashboard}`, 'same-document navigation sent seller back to dashboard');
+  assert.equal(await evaluate(`sessionStorage.getItem('sellerRouteRendered')`), null);
+  await evaluate(`sessionStorage.removeItem('watchSellerRoutes')`);
+  results.push({ check: 'Seller URLs and browser history are intercepted before customer UI mounts', passed: true });
+
+  await click('#navLinks a[href$="?view=products"]');
+  await waitFor(`location.search === '?view=products' && document.querySelector('#addProductBtn')?.disabled === false`, 'seller catalog inside dashboard');
+  assert.equal(await evaluate(`[...document.querySelectorAll('.sidebar a')].every(link => link.pathname === '/seller-dashboard.html')`), true);
+  await click('#addProductBtn');
+  await evaluate(`
+    document.querySelector('#productName').value = 'Seller Dashboard Test Kit';
+    document.querySelector('#productSku').value = 'SELLER-DASHBOARD-TEST';
+    document.querySelector('#productGrade').value = 'HG';
+    document.querySelector('#productPrice').value = 450;
+    document.querySelector('#productStock').value = 2;
+    document.querySelector('#productForm').requestSubmit();
+  `);
+  await waitFor(`document.querySelector('#toast')?.textContent.includes('added successfully')`, 'seller product saved');
+  await click('.brand');
   await waitFor(`Boolean(document.querySelector('.seller-reservation-action[data-status="Completed"]'))`, 'seller pickup queue');
+  results.push({ check: 'Seller manages products inside the dashboard and the logo returns to its overview', passed: true });
   await click('.seller-reservation-action[data-status="Completed"]');
   await click('#confirmReservationUpdate');
   await waitFor(`!document.querySelector('#confirmReservationUpdate') && !document.querySelector('.seller-reservation-action[data-status="Completed"]')`, 'seller completion');
@@ -155,6 +207,9 @@ async function main() {
   assert.equal(summary.balance, 0);
   results.push({ check: 'Seller completes pickup and creates a private QR receipt worth 400 points', passed: true });
   await logout();
+  await navigate('discover.html');
+  assert.equal(await evaluate(`Boolean(document.querySelector('.brand[href="index.html"]'))`), true);
+  results.push({ check: 'Seller sign-out restores guest storefront access', passed: true });
   await login(buyerA);
   await navigate('receipts.html');
   await waitFor(`Boolean(document.querySelector('.view-receipt'))`, 'receipt');
@@ -262,6 +317,90 @@ async function main() {
       results.push({ check: `${page} fits ${width}px`, passed: true });
     }
   }
+  await logout();
+  const newSeller = { role: 'seller', email: 'new-browser-seller@test.invalid' };
+  await click('[data-auth-tab="register"]');
+  await evaluate(`
+    document.querySelector('#registerRole').value = 'seller';
+    document.querySelector('#registerRole').dispatchEvent(new Event('change'));
+    document.querySelector('#registerUsername').value = 'New Browser Seller';
+    document.querySelector('#registerEmail').value = ${JSON.stringify(newSeller.email)};
+    document.querySelector('#registerPassword').value = ${JSON.stringify(password)};
+    document.querySelector('#registerStoreName').value = 'New Browser Shop';
+    document.querySelector('#registerStoreLocation').value = 'Baguio';
+    document.querySelector('#registerForm').requestSubmit();
+  `);
+  await waitFor(`location.pathname === '/seller-dashboard.html' && location.search === '?registration=pending' &&
+    document.querySelector('#verificationEmail')?.value === ${JSON.stringify(newSeller.email)}`, 'new seller sent to dashboard verification');
+  assert.equal(await evaluate(`Boolean(localStorage.getItem('token') || document.querySelector('#sellerStock'))`), false);
+  assert.equal((await api('/auth/login', null, 'POST', { email: newSeller.email, password })).status, 403);
+  const newSellerMail = fs.readdirSync(process.env.EMAIL_OUTBOX_DIR)
+    .map(file => JSON.parse(fs.readFileSync(path.join(process.env.EMAIL_OUTBOX_DIR, file), 'utf8')))
+    .find(mail => mail.to === newSeller.email);
+  const verificationUrl = newSellerMail.html.match(/href="([^"]+)"/)[1];
+  await call('Page.navigate', { url: verificationUrl });
+  await waitFor(`document.querySelector('#authStatus')?.textContent.includes('Email verified')`, 'seller verification link');
+  await login(newSeller);
+  await click('#menuBtn');
+  assert.equal(await evaluate(`[...document.querySelectorAll('#navLinks a')].every(link => link.pathname === '/seller-dashboard.html')`), true);
+  assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth + 1'), false);
+  results.push({ check: 'New seller registration lands on the dashboard, preserves verification and signs in on mobile', passed: true });
+  const otherEvent = await api('/events', seller.token, 'POST', {
+    title: 'Other seller event', description: 'Separate seller account.', type: 'Workshop', status: 'sample'
+  });
+  assert.equal(otherEvent.status, 201);
+  await click('#navLinks a[href$="?view=events"]');
+  await waitFor(`location.pathname === '/seller-dashboard.html' && Boolean(document.querySelector('#eventForm'))`, 'seller event form');
+  assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth + 1'), false);
+  await evaluate(`(() => {
+    const form = document.querySelector('#eventForm');
+    const fields = { title: 'Seller workshop', description: 'Build together.', type: 'Workshop',
+      date: '2035-08-10', startTime: '11:00', endTime: '14:00', venue: 'Test venue',
+      address: 'Test road', fee: 0, capacity: 12 };
+    for (const [name, value] of Object.entries(fields)) form.elements.namedItem(name).value = value;
+    form.requestSubmit();
+  })()`);
+  await waitFor(`document.querySelector('#sellerEventStatus')?.textContent.includes('Seller workshop published') && document.querySelector('.event-edit')`, 'seller event published');
+  const workshop = (await api('/events')).data.events.find(item => item.title === 'Seller workshop');
+  assert.ok(workshop.rsvpOpen);
+  assert.equal(await evaluate(`document.querySelectorAll('.seller-event').length`), 1);
+  assert.equal(await evaluate(`document.querySelector('.seller-event h2').textContent`), workshop.title);
+  assert.equal(await evaluate(`Boolean(document.querySelector('.event-attendees, .event-rsvp'))`), false);
+  assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth + 1'), false);
+  results.push({ check: 'Seller publishes a public workshop from the mobile dashboard', passed: true });
+  assert.equal((await api(`/events/${workshop.id}/rsvp`, buyerA.token, 'PUT')).status, 200);
+  await click('.event-edit');
+  assert.equal(await evaluate(`document.querySelector('#eventForm [name="venue"]').value`), 'Test venue');
+  await evaluate(`document.querySelector('#eventForm [name="venue"]').value = 'Corrected venue';
+    document.querySelector('#eventForm').requestSubmit()`);
+  await waitFor(`document.querySelector('.seller-event')?.textContent.includes('Corrected venue')`, 'seller event corrected');
+  await navigate('seller-dashboard.html?view=events');
+  await waitFor(`document.querySelector('.seller-event')?.textContent.includes('Corrected venue')`, 'seller edits survive reload');
+  assert.equal(await evaluate(`document.querySelector('.seller-event .event-status').textContent`), '1 going');
+  results.push({ check: 'My events shows only the creator’s events and edits keep existing RSVPs', passed: true });
+
+  const confirmCancel = async accept => {
+    const handleDialog = event => {
+      if (JSON.parse(event.data).method === 'Page.javascriptDialogOpening') {
+        call('Page.handleJavaScriptDialog', { accept });
+      }
+    };
+    socket.addEventListener('message', handleDialog);
+    try { await click('.event-cancel'); }
+    finally { socket.removeEventListener('message', handleDialog); }
+  };
+  await confirmCancel(false);
+  assert.equal(await evaluate(`document.querySelector('.seller-event .pill').textContent`), 'Confirmed');
+  await confirmCancel(true);
+  await waitFor(`document.querySelector('.seller-event .pill')?.textContent === 'Cancelled'`, 'seller cancellation');
+  assert.equal(await evaluate(`Boolean(document.querySelector('.event-cancel'))`), false);
+  assert.equal((await api(`/events/${workshop.id}/rsvp`, buyerB.token, 'PUT')).status, 409);
+  await logout();
+  await navigate('events.html');
+  await waitFor(`Array.from(document.querySelectorAll('.event-card')).some(card =>
+    card.textContent.includes('Seller workshop') && card.textContent.includes('Corrected venue') &&
+    card.querySelector('.event-status')?.textContent === 'Cancelled' && card.querySelector('.event-rsvp')?.disabled)`, 'cancelled event in public listings');
+  results.push({ check: 'Seller can back out of cancellation or confirm it to close public RSVPs', passed: true });
   assert.deepEqual(exceptions, []);
   results.push({ check: 'No uncaught browser JavaScript errors', passed: true });
   console.log(JSON.stringify({ passed: results.length, output, results }, null, 2));

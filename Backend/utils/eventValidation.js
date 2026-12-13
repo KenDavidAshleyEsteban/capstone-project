@@ -15,8 +15,11 @@ const validDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.
 function validateEvent(body, updating = false) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new InputError('Enter event details.');
   const allowed = [...editableFields, ...(updating ? ['expectedRevision'] : [])];
-  if (Object.keys(body).some((key) => !allowed.includes(key))) throw new InputError('Unsupported event field.');
+  const fields = Object.keys(body);
+  if (fields.some((key) => !allowed.includes(key))) throw new InputError('Unsupported event field.');
   if (updating && (!Number.isInteger(body.expectedRevision) || body.expectedRevision < 0)) throw new InputError('Refresh the event before editing it.');
+  // A cancellation can close RSVPs without resubmitting or clearing the event details.
+  if (updating && body.status === 'cancelled' && fields.length === 2) return { status: 'cancelled' };
   const data = {};
   for (const [field, limit] of Object.entries(stringFields)) {
     const value = body[field] ?? '';

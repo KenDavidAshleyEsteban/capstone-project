@@ -15,9 +15,13 @@
 
   function mount(options) { context = options; }
 
+  function confirmCancellation(title) {
+    return window.confirm(`Cancel “${title}”? The listing will be marked cancelled. New RSVPs will close and existing RSVPs will be kept.`);
+  }
+
   function edit(event = {}) {
     if (!context) return;
-    const { container, request, onSaved } = context;
+    const { container, request, onSaved, onClose } = context;
     container.innerHTML = `<section class="event-editor" aria-labelledby="eventEditorTitle">
       <h2 id="eventEditorTitle">${event.id ? "Edit event" : "Add event"}</h2>
       <p>Publish only confirmed information. Confirmed events require a complete schedule, venue/address, organizer, fee, and capacity before RSVPs can open. One RSVP reserves one seat; fees are arranged with the organizer.</p>
@@ -42,10 +46,12 @@
     };
     form.elements.status.addEventListener("change", updateRequired);
     updateRequired();
-    container.querySelector("#closeEventEditor").addEventListener("click", () => container.replaceChildren());
+    container.querySelector("#closeEventEditor").addEventListener("click", onClose || (() => container.replaceChildren()));
     form.addEventListener("submit", async (submit) => {
       submit.preventDefault();
-      if (!form.reportValidity()) return;
+      if (form.dataset.saving || !form.reportValidity()) return;
+      if (event.id && event.status !== "cancelled" && form.elements.status.value === "cancelled" && !confirmCancellation(event.title)) return;
+      form.dataset.saving = "true";
       const body = { status: form.elements.status.value };
       for (const [key, , type] of fields) {
         const value = form.elements[key].value.trim();
@@ -57,14 +63,101 @@
       buttons.forEach((button) => { button.disabled = true; });
       status.textContent = "Saving event…";
       try {
-        await request(event.id ? `/${encodeURIComponent(event.id)}` : "", { method: event.id ? "PUT" : "POST", body: JSON.stringify(body) });
-        await onSaved();
+        const saved = await request(event.id ? `/${encodeURIComponent(event.id)}` : "", { method: event.id ? "PUT" : "POST", body: JSON.stringify(body) });
+        await onSaved(saved, event);
       } catch (error) { status.textContent = error.message; }
-      finally { buttons.forEach((button) => { button.disabled = false; }); }
+      finally {
+        delete form.dataset.saving;
+        buttons.forEach((button) => { button.disabled = false; });
+      }
     });
     container.scrollIntoView({ block: "start", behavior: "instant" });
     form.elements.title.focus();
   }
 
-  window.GUNPLA_EVENT_MANAGER = { mount, edit };
+  function sellerEventCard(event, index) {
+    const { dateLabel, timeLabel } = window.GUNPLA_EVENTS;
+    const times = [timeLabel(event.startTime), timeLabel(event.endTime)].filter(Boolean).join(" – ");
+    const schedule = [dateLabel(event.date), times, event.venue].filter(Boolean).join(" · ");
+    const labels = { confirmed: "Confirmed", sample: "Sample", cancelled: "Cancelled" };
+    return `<article class="info-card seller-event" aria-labelledby="sellerEventTitle${index}">
+      <div>
+        <div class="event-badges">
+          <span class="pill ${event.status === "cancelled" ? "red" : "yellow"}">${labels[event.status]}</span>
+          <span class="event-status">${event.attendeeCount} going</span>
+        </div>
+        <h2 id="sellerEventTitle${index}">${escape(event.title)}</h2>
+        <p>${escape(schedule)}</p>
+      </div>
+      <div class="event-editor-actions">
+        <button class="primary-btn event-edit" type="button">Edit event</button>
+        ${event.status === "cancelled" ? "" : '<button class="ghost-btn event-cancel" type="button">Cancel event</button>'}
+      </div>
+    </article>`;
+  }
+
+  function mountSeller({ container, api, account }) {
+    const request = window.GUNPLA_EVENTS.createRequest(api, account);
+    const createEvent = () => edit({ status: "confirmed", organizer: account.storeName });
+    mount({
+      container, request,
+      onClose: () => showEvents(),
+      onSaved(saved, original) {
+        const action = original.id ? "updated" : "published";
+        return showEvents(`${saved.title} ${action}.`);
+      }
+    });
+
+    async function cancelEvent(event) {
+      if (!confirmCancellation(event.title)) return;
+      const status = container.querySelector("#sellerEventStatus");
+      const buttons = container.querySelectorAll("button");
+      buttons.forEach(button => { button.disabled = true; });
+      status.textContent = "Cancelling event…";
+      try {
+        const saved = await request(`/${encodeURIComponent(event.id)}`, {
+          method: "PUT",
+          body: JSON.stringify({ status: "cancelled", expectedRevision: event.revision })
+        });
+        await showEvents(`${saved.title} cancelled.`);
+      } catch (error) {
+        buttons.forEach(button => { button.disabled = false; });
+        status.textContent = error.message;
+        status.focus();
+      }
+    }
+
+    async function showEvents(message = "", openFirstForm = false) {
+      container.innerHTML = `<div class="section-head">
+          <h1>My events</h1>
+          <button class="primary-btn" type="button" id="newEvent" disabled>Create event</button>
+        </div>
+        <p class="event-action-status" id="sellerEventStatus" role="status" tabindex="-1">${escape(message)}</p>
+        <div class="event-list" aria-busy="true">Loading your events…</div>`;
+      const list = container.querySelector(".event-list");
+      const create = container.querySelector("#newEvent");
+      create.addEventListener("click", createEvent);
+      if (message) container.querySelector("#sellerEventStatus").focus();
+      try {
+        const { events } = await request("/mine");
+        if (openFirstForm && !events.length) return createEvent();
+        list.innerHTML = events.map(sellerEventCard).join("") || '<p class="empty">You haven’t created any events yet.</p>';
+        list.querySelectorAll(".seller-event").forEach((card, index) => {
+          card.querySelector(".event-edit").addEventListener("click", () => edit(events[index]));
+          card.querySelector(".event-cancel")?.addEventListener("click", () => cancelEvent(events[index]));
+        });
+      } catch (error) {
+        list.innerHTML = `<div class="empty" role="alert"><p>${escape(error.message)}</p>
+          <button type="button" class="ghost-btn">Reload events</button></div>`;
+        list.querySelector("button").addEventListener("click", () => showEvents(message));
+      } finally {
+        create.disabled = false;
+        list.setAttribute("aria-busy", "false");
+      }
+    }
+
+    return showEvents("", true);
+  }
+
+  window.GUNPLA_EVENT_MANAGER = { mount, edit, mountSeller };
 })();

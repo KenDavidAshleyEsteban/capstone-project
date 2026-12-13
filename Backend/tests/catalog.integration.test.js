@@ -92,5 +92,8 @@ test('catalog API persists products and photos and enforces store ownership', { 
   assert.equal((await api('/products', seller, 'POST', { ...kit, id: 'TEST-HG-2', image: `data:image/png;base64,${'A'.repeat(4 * 1024 * 1024)}` })).status, 413);
   const page = await fetch(`${base}/admin-dashboard.html`);
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /Your catalog, build-ready/);
+  assert.match(await page.text(), /src="js\/admin-dashboard\.js"/);
+  const workspace = await fetch(`${base}/js/admin-dashboard.js`);
+  assert.equal(workspace.status, 200);
+  assert.match(await workspace.text(), /Your catalog, build-ready/);
 });

@@ -3,6 +3,8 @@ const { randomUUID } = require('crypto');
 
 const eventSchema = new mongoose.Schema({
   id: { type: String, unique: true, required: true, default: () => `event-${randomUUID()}` },
+  // Seeded and older events have no recorded creator and remain admin-managed.
+  creatorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', immutable: true, index: true },
   title: { type: String, required: true },
   type: { type: String, required: true },
   status: { type: String, enum: ['sample', 'confirmed', 'cancelled'], default: 'sample' },

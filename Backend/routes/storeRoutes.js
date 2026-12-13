@@ -26,6 +26,14 @@ router.get('/permissions', auth, account, (req, res) => {
   res.json({ canAdd: canAddStore(req), canManageAll: req.storeAccount.role === 'admin' });
 });
 
+router.get('/mine', auth, account, async (req, res, next) => {
+  if (req.storeAccount.role !== 'seller') return res.status(403).json({ message: 'Only sellers can view their store listings here.' });
+  try {
+    const stores = await Store.find({ ownerId: req.storeAccount._id }).sort({ createdAt: -1, id: 1 }).lean();
+    res.json(stores.map(publicStore));
+  } catch (error) { next(error); }
+});
+
 router.get('/', async (req, res, next) => {
   try { res.json((await Store.find().sort({ createdAt: -1, id: 1 }).lean()).map(publicStore)); }
   catch (error) { next(error); }

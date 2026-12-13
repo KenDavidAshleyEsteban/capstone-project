@@ -8,12 +8,20 @@ const { validateEvent, publicEvent, rsvpState } = require('../utils/eventValidat
 async function account(req, res, next) {
   try {
     if (!mongoose.isObjectIdOrHexString(req.user?.id)) return res.status(401).json({ message: 'Sign in again to manage RSVPs.' });
-    req.eventAccount = await User.findById(req.user.id).select('username role');
+    req.eventAccount = await User.findById(req.user.id).select('username role isVerified');
     if (!req.eventAccount) return res.status(401).json({ message: 'Your account is no longer available. Sign in again.' });
     next();
   } catch (error) { next(error); }
 }
 const roles = (...allowed) => (req, res, next) => allowed.includes(req.eventAccount.role) ? next() : res.status(403).json({ message: 'This account cannot perform that event action.' });
+
+function verifiedSession(req, res, next) {
+  if (!req.eventAccount.isVerified || req.user.role !== req.eventAccount.role) {
+    return res.status(403).json({ message: 'Sign in with a verified seller or admin account to manage events.' });
+  }
+  next();
+}
+
 router.param('id', (req, res, next, id) => /^[\w-]{1,80}$/.test(id) ? next() : res.status(404).json({ message: 'Event not found.' }));
 router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
@@ -24,23 +32,38 @@ router.get('/', (req, res, next) => req.headers.authorization ? auth(req, res, (
   } catch (error) { next(error); }
 });
 
-router.post('/', auth, account, roles('admin'), async (req, res, next) => {
-  try { res.status(201).json(publicEvent(await Event.create(validateEvent(req.body)))); }
-  catch (error) { next(error); }
+router.get('/mine', auth, account, roles('seller'), verifiedSession, async (req, res, next) => {
+  try {
+    const creatorId = req.eventAccount._id;
+    const events = await Event.find({ creatorId }).sort({ date: 1, createdAt: 1 }).lean();
+    res.json({ events: events.map(event => publicEvent(event, creatorId)) });
+  } catch (error) { next(error); }
 });
 
-router.put('/:id', auth, account, roles('admin'), async (req, res, next) => {
+router.post('/', auth, account, roles('admin', 'seller'), verifiedSession, async (req, res, next) => {
+  try {
+    const event = await Event.create({ ...validateEvent(req.body), creatorId: req.eventAccount._id });
+    res.status(201).json(publicEvent(event));
+  } catch (error) { next(error); }
+});
+
+router.put('/:id', auth, account, roles('admin', 'seller'), verifiedSession, async (req, res, next) => {
   try {
     const data = validateEvent(req.body, true);
-    const event = await Event.findOneAndUpdate({ id: req.params.id, revision: req.body.expectedRevision,
-      ...(data.capacity === null ? {} : { $expr: { $lte: [{ $size: '$attendees' }, data.capacity] } })
-    }, { $set: data, $inc: { revision: 1 } }, { returnDocument: 'after' });
+    const seller = req.eventAccount.role === 'seller';
+    const filter = { id: req.params.id, revision: req.body.expectedRevision };
+    if (seller) filter.creatorId = req.eventAccount._id;
+    if (Number.isInteger(data.capacity)) filter.$expr = { $lte: [{ $size: '$attendees' }, data.capacity] };
+    const event = await Event.findOneAndUpdate(filter, { $set: data, $inc: { revision: 1 } }, { returnDocument: 'after' });
     if (!event) {
-      const existing = await Event.findOne({ id: req.params.id }).lean();
+      const existing = await Event.findOne({ id: req.params.id }).select('revision creatorId').lean();
       if (!existing) return res.status(404).json({ message: 'Event not found.' });
+      if (seller && !req.eventAccount._id.equals(existing.creatorId)) {
+        return res.status(403).json({ message: 'You can only change events you created.' });
+      }
       return res.status(409).json({ message: existing.revision !== req.body.expectedRevision ? 'This event changed. Reload events before saving again.' : 'Capacity cannot be lower than the current RSVP count.' });
     }
-    res.json(publicEvent(event));
+    res.json(publicEvent(event, req.eventAccount._id));
   } catch (error) { next(error); }
 });
 
