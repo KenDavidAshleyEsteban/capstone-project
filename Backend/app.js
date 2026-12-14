@@ -1,6 +1,8 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const { readFileSync } = require('node:fs');
+const { frontendApiUrl } = require('./config/environment');
 
 const app = express();
 app.use(cors());
@@ -14,7 +16,18 @@ app.use('/api/events', require('./routes/eventRoutes'));
 app.use('/api/stores', require('./routes/storeRoutes'));
 app.use('/api/buyer', require('./routes/buyerRoutes'));
 app.use('/api', (req, res) => res.status(404).json({ message: 'API route not found.' }));
-app.use(express.static(path.join(__dirname, '../Frontend')));
+const frontend = path.join(__dirname, '../Frontend');
+const publicApi = frontendApiUrl();
+if (publicApi) {
+  // Session validation starts in the head of every page. Supply the public
+  // base before it runs, without a second request or exposing other settings.
+  const session = readFileSync(path.join(frontend, 'js/session.js'), 'utf8');
+  const script = `window.GUNPLA_API_URL ||= ${JSON.stringify(publicApi)};\n${session}`;
+  app.get('/js/session.js', (req, res) => {
+    res.set('Cache-Control', 'no-store').type('application/javascript').send(script);
+  });
+}
+app.use(express.static(frontend));
 
 app.use((error, req, res, next) => {
   if (error.code === 11000) return res.status(409).json({ message: 'This SKU already exists. Choose a different SKU.', field: 'id' });

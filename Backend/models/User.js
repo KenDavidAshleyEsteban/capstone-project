@@ -32,6 +32,7 @@ const UserSchema = new mongoose.Schema({
     trim: true,
     default: ""
   },
+  rewardIds: { type: [String], default: [], select: false },
   storeLocation: {
     type: String,
     trim: true,

@@ -1,3 +1,11 @@
+.wallet-review {
+  padding: 16px;
+  margin-bottom: 18px;
+  border-left: 3px solid var(--yellow);
+  background: var(--surface);
+  line-height: 1.5;
+}
+
 .buyer-reservations {
   margin-bottom: 34px;
 }

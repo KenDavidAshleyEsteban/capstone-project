@@ -14,6 +14,7 @@ let replica, server, browser, socket, call;
 
 async function main() {
   process.env.NODE_ENV = 'test';
+  delete process.env.GUNPLA_API_URL;
   process.env.JWT_SECRET = 'isolated-browser-workflow-test-secret';
   process.env.EMAIL_MODE = 'file';
   process.env.EMAIL_OUTBOX_DIR = path.join(output, 'email-outbox');
@@ -26,7 +27,7 @@ async function main() {
     replSet: { count: 1, storageEngine: 'wiredTiger' }
   });
   await mongoose.connect(replica.getUri(), { dbName: `gunpla_browser_test_${Date.now()}_${process.pid}` });
-  await Promise.all(['User', 'Product', 'Sale', 'Reservation', 'BuyerReceipt', 'LoyaltyWallet', 'PointClaim', 'RewardRedemption', 'Event']
+  await Promise.all(['User', 'Product', 'Sale', 'Reservation', 'BuyerReceipt', 'LoyaltyWallet', 'PointClaim', 'StoreReward', 'RewardRedemption', 'Event']
     .map(name => require(`../../models/${name}`).init()));
   server = require('../../app').listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
@@ -46,7 +47,8 @@ async function main() {
   const accounts = [
     { username: 'Browser Buyer A', email: 'browser-a@test.invalid', role: 'buyer' },
     { username: 'Browser Buyer B', email: 'browser-b@test.invalid', role: 'buyer' },
-    { username: 'Browser Seller', email: 'browser-seller@test.invalid', role: 'seller', storeName: 'Browser Test Store', storeLocation: 'Baguio' }
+    { username: 'Browser Seller', email: 'browser-seller@test.invalid', role: 'seller', storeName: 'Browser Test Store', storeLocation: 'Baguio' },
+    { username: 'Second Seller', email: 'second-seller@test.invalid', role: 'seller', storeName: 'Browser Test Store', storeLocation: 'Baguio' }
   ];
   for (const account of accounts) {
     assert.equal((await api('/auth/register', null, 'POST', { ...account, password })).status, 201);
@@ -58,7 +60,7 @@ async function main() {
     assert.equal(login.status, 200);
     account.token = login.data.token;
   }
-  const [buyerA, buyerB, seller] = accounts;
+  const [buyerA, buyerB, seller, secondSeller] = accounts;
   for (const [id, name, price] of [['BROWSER-MG', 'Browser MG Kit', 4000], ['BROWSER-HG', 'Browser HG Kit', 1000]]) {
     assert.equal((await api('/products', seller.token, 'POST', { id, name, grade: 'MG', skill: 'Intermediate', price, stock: 3 })).status, 201);
   }
@@ -103,8 +105,8 @@ async function main() {
     if (value.exceptionDetails) throw new Error(value.exceptionDetails.exception?.description || value.exceptionDetails.text);
     return value.result.value;
   };
-  const waitFor = async (expression, description) => {
-    for (let attempt = 0; attempt < 100; attempt++) {
+  const waitFor = async (expression, description, attempts = 100) => {
+    for (let attempt = 0; attempt < attempts; attempt++) {
       try {
         if (await evaluate(expression)) return;
       } catch (error) {
@@ -133,7 +135,6 @@ async function main() {
   await call('Runtime.enable');
   await call('Network.enable');
   await call('Page.addScriptToEvaluateOnNewDocument', { source: `
-    window.GUNPLA_API_URL = location.origin + '/api';
     if (sessionStorage.getItem('watchSellerRoutes') && location.pathname !== '/seller-dashboard.html') {
       new MutationObserver(() => {
         if (document.querySelector('#app > *, .sidebar')) sessionStorage.setItem('sellerRouteRendered', location.pathname);
@@ -144,6 +145,7 @@ async function main() {
   await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
 
   await login(buyerA);
+  assert.equal(await evaluate('window.GUNPLA_SESSION.api'), `${base}/api`, 'the deployed page uses its own API without an injected override');
   await navigate('discover.html');
   await waitFor(`Boolean(document.querySelector('.reserve-btn[data-id="BROWSER-MG"]'))`, 'live catalog');
   await click('.reserve-btn[data-id="BROWSER-MG"]');
@@ -197,15 +199,65 @@ async function main() {
   await click('.brand');
   await waitFor(`Boolean(document.querySelector('.seller-reservation-action[data-status="Completed"]'))`, 'seller pickup queue');
   results.push({ check: 'Seller manages products inside the dashboard and the logo returns to its overview', passed: true });
+  const rewardStatus = text => waitFor(`document.querySelector('#sellerRewardStatus')?.textContent.includes(${JSON.stringify(text)})`, text);
+  const panelCard = '.seller-reward-card[data-id="reward-panel"]';
+  await waitFor(`Boolean(document.querySelector('${panelCard} .reward-toggle'))`, 'seller reward choices');
+  assert.equal(await evaluate(`document.querySelectorAll('.seller-reward-card[data-enabled="true"]').length`), 0);
+  await click(`${panelCard} .reward-toggle`);
+  await rewardStatus('Reward enabled');
+  assert.equal((await api('/buyer/rewards', buyerA.token)).data.rewards.length, 1);
+  results.push({ check: 'Seller chooses the reward offered at their store', passed: true });
+
+  await click('#addStoreReward');
+  await evaluate(`
+    document.querySelector('#rewardTitle').value = 'Limited decal sheet';
+    document.querySelector('#rewardDescription').value = 'One sheet per pickup';
+    document.querySelector('#rewardCost').value = '125';
+    document.querySelector('#rewardMode').value = 'limited';
+    document.querySelector('#rewardMode').dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('#rewardStock').value = '0';
+    document.querySelector('#rewardEnabled').checked = true;
+  `);
+  await click('#saveStoreReward');
+  await rewardStatus('Reward created');
+  const limited = (await api('/buyer/rewards', buyerA.token)).data.rewards.find(item => item.title === 'Limited decal sheet');
+  assert.ok(limited);
+  assert.equal(limited.cost, 125);
+  assert.equal(limited.stock, 0);
+  const limitedCard = `.seller-reward-card[data-id="${limited.id}"]`;
+  await click(`${limitedCard} .reward-toggle`);
+  await rewardStatus('Reward paused');
+  assert.equal((await api('/buyer/rewards', buyerA.token)).data.rewards.some(item => item.id === limited.id), false);
+  await click(`${limitedCard} .reward-edit`);
+  await evaluate(`
+    document.querySelector('#rewardCost').value = '60';
+    document.querySelector('#rewardStock').value = '1';
+  `);
+  await click('#saveStoreReward');
+  await rewardStatus('Reward updated');
+  await click(`${limitedCard} .reward-toggle`);
+  await rewardStatus('Reward enabled');
+  const beforeReload = await evaluate('performance.timeOrigin');
+  await call('Page.reload');
+  await waitFor(`performance.timeOrigin !== ${beforeReload} && document.querySelector('${limitedCard}')?.dataset.enabled === 'true'`, 'restocked reward after reload');
+  await click(`${limitedCard} .reward-edit`);
+  assert.equal(await evaluate(`document.querySelector('#rewardCost').valueAsNumber`), 60);
+  assert.equal(await evaluate(`document.querySelector('#rewardStock').valueAsNumber`), 1);
+  await click('#cancelStoreReward');
+  results.push({ check: 'Seller creates, pauses, reprices, restocks and resumes a limited reward across reloads', passed: true });
   await click('.seller-reservation-action[data-status="Completed"]');
   await click('#confirmReservationUpdate');
   await waitFor(`!document.querySelector('#confirmReservationUpdate') && !document.querySelector('.seller-reservation-action[data-status="Completed"]')`, 'seller completion');
+  await waitFor(`document.querySelector('${panelCard}')?.dataset.enabled === 'true'`, 'saved seller reward selection');
   summary = (await api('/buyer/summary', buyerA.token)).data;
   assert.equal(summary.receipts.length, 1);
   assert.equal(summary.receipts[0].points, 400);
   assert.equal(summary.receipts[0].qrToken, undefined);
-  assert.equal(summary.balance, 0);
-  results.push({ check: 'Seller completes pickup and creates a private QR receipt worth 400 points', passed: true });
+  assert.equal(summary.balance, 400);
+  assert.equal(await evaluate(`document.querySelector('#sellerRewards').innerText.includes('${summary.wallets[0].storeId.slice(-6).toUpperCase()}')`), true);
+  assert.equal(summary.receipts[0].claimed, true);
+  assert.equal(summary.transactions.length, 1);
+  results.push({ check: 'Confirmed pickup immediately credits 400 points before the buyer signs in again', passed: true });
   await logout();
   await navigate('discover.html');
   assert.equal(await evaluate(`Boolean(document.querySelector('.brand[href="index.html"]'))`), true);
@@ -213,8 +265,24 @@ async function main() {
   await login(buyerA);
   await navigate('receipts.html');
   await waitFor(`Boolean(document.querySelector('.view-receipt'))`, 'receipt');
-  assert.equal(await evaluate(`Boolean(document.querySelector('.claim-receipt'))`), false, 'Receipts must require a QR scan to claim points');
+  assert.equal(await evaluate(`document.querySelector('.receipt-balance strong').textContent`), '400 pts');
+  assert.equal(await evaluate(`document.querySelector('#receipts .pill').textContent`), '+400 pts credited');
+  assert.equal(await evaluate(`Boolean(document.querySelector('#navLinks [href="scanqr.html"], #receiptFilter'))`), false);
   await click('.view-receipt');
+  assert.equal(await evaluate(`Boolean(document.querySelector('#receiptQr, #saveReceiptQr'))`), false);
+  await click('.receipt-details a[href^="points.html?store="]');
+  await waitFor(`document.querySelector('.wallet h2')?.textContent === '400 pts'`, 'automatic pickup wallet');
+  assert.equal(await evaluate(`document.querySelector('.history-list b').textContent`), '+400 pts');
+  results.push({ check: 'Buyer sees the earned points on the receipt and wallet without scanning', passed: true });
+
+  await require('../../models/BuyerReceipt').create({
+    id: 'RCP-legacy', reservationId: 'RSV-legacy', saleId: 'GH-legacy', buyerId: summary.accountId,
+    storeId: summary.receipts[0].storeId, store: 'Older store', date: '2026-01-01', amount: 100, points: 10,
+    items: 'Older pickup', qrNonce: require('node:crypto').randomBytes(32).toString('base64url')
+  });
+  await navigate('receipts.html');
+  await waitFor(`Boolean(document.querySelector('.view-receipt[data-id="RCP-legacy"]'))`, 'older unclaimed receipt');
+  await click('.view-receipt[data-id="RCP-legacy"]');
   await waitFor(`Boolean(document.querySelector('.receipt-qr img')?.naturalWidth)`, 'real QR image');
   assert.equal(await evaluate(`Boolean(document.querySelector('#modalClaim, .receipt-token'))`), false);
   for (const width of [1440, 390, 320]) {
@@ -241,7 +309,7 @@ async function main() {
   assert.equal(await evaluate(`Boolean(document.querySelector('#scanToken, #scanTokenForm'))`), false);
   assert.equal(await evaluate(`document.querySelector('#scanBtn').disabled`), true);
   await click('#scanBtn');
-  assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 0);
+  assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 400);
   const document = await call('DOM.getDocument');
   const input = await call('DOM.querySelector', { nodeId: document.root.nodeId, selector: '#scanFile' });
   await call('DOM.setFileInputFiles', { nodeId: input.nodeId, files: [unrelatedFile] });
@@ -249,10 +317,10 @@ async function main() {
   assert.equal(await evaluate(`document.querySelector('#scanBtn').disabled`), true);
   await call('DOM.setFileInputFiles', { nodeId: input.nodeId, files: [qrFile] });
   await waitFor(`!document.querySelector('#scanBtn').disabled`, 'saved QR image decodes');
-  assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 0);
+  assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 400);
   await click('#scanBtn');
-  await waitFor(`document.querySelector('#scanStatus')?.innerText.includes('400 points added')`, 'QR claim');
-  results.push({ check: 'Only a receipt QR enables Claim; a downloaded QR image awards 400 points', passed: true });
+  await waitFor(`document.querySelector('#scanStatus')?.innerText.includes('10 points added')`, 'older QR claim');
+  results.push({ check: 'An older receipt QR adds 10 points to the existing balance', passed: true });
 
   await evaluate(`navigator.mediaDevices.getUserMedia = async () => {
     throw new DOMException('Camera permission denied for this test', 'NotAllowedError');
@@ -260,9 +328,9 @@ async function main() {
   await click('#cameraStart');
   await waitFor(`document.querySelector('#scanStatus')?.textContent.includes('Camera access failed')`, 'permission failure guidance');
   assert.equal(await evaluate(`document.querySelector('#cameraStart').disabled || document.querySelector('#scanFile').disabled`), false);
-  await evaluate(`navigator.mediaDevices.getUserMedia = async () => {
+  const simulateCamera = source => evaluate(`navigator.mediaDevices.getUserMedia = async () => {
     const image = new Image();
-    image.src = ${JSON.stringify(imageUrl)};
+    image.src = ${JSON.stringify(source)};
     await image.decode();
     const canvas = document.createElement('canvas');
     canvas.width = 1280; canvas.height = 720;
@@ -277,23 +345,187 @@ async function main() {
     }, 100);
     return stream;
   }; true`);
+  await simulateCamera(imageUrl);
   await click('#cameraStart');
   await waitFor(`!document.querySelector('#scanBtn').disabled && window.testCameraTrack?.readyState === 'ended'`, 'camera decodes the receipt and releases its track');
   await click('#scanBtn');
   await waitFor(`document.querySelector('#scanStatus')?.textContent.includes('already claimed')`, 'repeat scan status');
-  assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 400);
+  assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 410);
   results.push({ check: 'Scanner handles denied permission and reads a camera stream; a repeat scan awards no extra points', passed: true });
 
+  const pickup = await api('/buyer/reservations', buyerA.token, 'POST', {
+    productId: 'BROWSER-HG', quantity: 1, requestId: crypto.randomUUID()
+  });
+  assert.equal(pickup.status, 201);
   await navigate('points.html');
-  await waitFor(`document.querySelector('.wallet h2')?.textContent === '400 pts'`, 'persisted wallet');
+  await waitFor(`document.querySelector('.wallet h2')?.textContent === '410 pts'`, 'persisted wallet');
+  assert.equal((await api(`/buyer/reservations/${pickup.data.id}`, seller.token, 'PATCH', { status: 'Completed' })).status, 200);
+  await waitFor(`document.querySelector('.wallet h2')?.textContent === '510 pts'`, 'wallet refresh after pickup', 250);
+  results.push({ check: 'Open wallet updates after the store confirms another pickup', passed: true });
+  assert.equal((await api('/buyer/store/rewards', secondSeller.token, 'PUT', { rewardIds: ['reward-panel'] })).status, 200);
+  assert.equal((await api('/products', secondSeller.token, 'POST', {
+    id: 'SECOND-HG', name: 'Second HG Kit', grade: 'HG', skill: 'Beginner', price: 1000, stock: 2
+  })).status, 201);
+  const secondPickup = await api('/buyer/reservations', buyerA.token, 'POST', {
+    productId: 'SECOND-HG', quantity: 1, requestId: crypto.randomUUID()
+  });
+  assert.equal(secondPickup.status, 201);
+  assert.equal((await api(`/buyer/reservations/${secondPickup.data.id}`, secondSeller.token, 'PATCH', { status: 'Completed' })).status, 200);
+  await navigate('points.html');
+  await waitFor(`document.querySelectorAll('.wallet').length === 2`, 'two store wallets');
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.wallet h2')].map(h => h.textContent)`), ['510 pts', '100 pts']);
+  assert.equal(await evaluate(`new Set([...document.querySelectorAll('.wallet h3')].map(h => h.textContent)).size`), 2);
+  await call('Emulation.setDeviceMetricsOverride', { width: 320, height: 900, deviceScaleFactor: 1, mobile: true });
+  assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth + 1`), false, 'multiple store wallets fit at 320px');
+  await click(`.wallet[data-store-id="${secondPickup.data.storeId}"] a`);
+  await waitFor(`Boolean(document.querySelector('.redeem-btn[data-id="reward-panel"][data-store-id="${secondPickup.data.storeId}"]:disabled'))`, 'only the second store reward');
+  assert.equal(await evaluate(`document.querySelectorAll('.redeem-btn').length`), 1);
+  assert.equal(await evaluate(`document.body.innerText.includes('Earn 250 more points here')`), true);
   await navigate('rewards.html');
   await waitFor(`Boolean(document.querySelector('.redeem-btn[data-id="reward-panel"]:not(:disabled)'))`, 'available reward');
-  await click('.redeem-btn[data-id="reward-panel"]');
+  assert.equal(await evaluate(`document.querySelector('.redeem-btn[data-id="reward-panel"]:disabled').dataset.storeId`), secondPickup.data.storeId);
+  assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth + 1`), false, 'multiple store rewards fit at 320px');
+  await call('Emulation.clearDeviceMetricsOverride');
+  results.push({ check: 'Same-name stores show distinct balances and cannot combine points for an identical reward', passed: true });
+  await click('.redeem-btn[data-id="reward-panel"]:not(:disabled)');
+  assert.equal(await evaluate(`document.querySelector('#modalBody').innerText.includes('160 points left')`), true);
   await click('#confirmRedeem');
   await waitFor(`document.querySelector('#modalBody')?.textContent.toLowerCase().includes('reward redeemed')`, 'redemption');
-  assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 50);
-  results.push({ check: 'A 350 point reward leaves 50 points in the wallet', passed: true });
+  const afterRedemption = (await api('/buyer/summary', buyerA.token)).data;
+  assert.equal(afterRedemption.wallets.find(w => w.storeId === pickup.data.storeId).balance, 160);
+  assert.equal(afterRedemption.wallets.find(w => w.storeId === secondPickup.data.storeId).balance, 100);
+  results.push({ check: 'A 350 point reward leaves 160 at the chosen store and the other 100 untouched', passed: true });
 
+  await click('#modalClose');
+  const redeemLimited = `.redeem-btn[data-id="${limited.id}"][data-store-id="${pickup.data.storeId}"]`;
+  await click(`${redeemLimited}:enabled`);
+  assert.equal(await evaluate(`document.querySelector('#modalBody').innerText.includes('60 points')`), true);
+  await click('#confirmRedeem');
+  await waitFor(`document.querySelector('#modalBody')?.textContent.toLowerCase().includes('reward redeemed')`, 'custom reward redemption');
+  await waitFor(`document.querySelector('${redeemLimited}:disabled')?.closest('.info-card').textContent.includes('Sold out')`, 'sold out with enough points for another redemption');
+  const afterLimited = (await api('/buyer/summary', buyerA.token)).data;
+  assert.equal(afterLimited.wallets.find(w => w.storeId === pickup.data.storeId).balance, 100);
+  assert.equal(afterLimited.wallets.find(w => w.storeId === secondPickup.data.storeId).balance, 100);
+  assert.equal(afterLimited.redemptions.find(row => row.rewardId === limited.id).cost, 60);
+  const depleted = (await api('/buyer/store/rewards', seller.token)).data.rewards.find(item => item.id === limited.id);
+  assert.equal(depleted.stock, 0);
+  assert.equal(depleted.redeemed, 1);
+  results.push({ check: 'Buyer pays the updated 60 points and the final reward unit sells out at that store', passed: true });
+
+  await click('#modalClose');
+  const panelPickup = afterLimited.redemptions.find(row => row.rewardId === 'reward-panel');
+  const panelQrButton = `.show-pickup-qr[data-id="${panelPickup.id}"]`;
+  await call('Emulation.setDeviceMetricsOverride', { width: 320, height: 920, deviceScaleFactor: 1, mobile: true });
+  await click(panelQrButton);
+  await waitFor(`document.querySelector('#pickupQrImage')?.naturalWidth > 0`, 'buyer reward QR image');
+  assert.equal(await evaluate(`document.querySelector('#pickupQrImage').src.startsWith('data:image/svg+xml;base64,')`), true);
+  assert.equal(await evaluate(`document.querySelector('.modal-card').scrollWidth > document.querySelector('.modal-card').clientWidth + 1`), false, 'buyer pickup QR fits 320px');
+  const pickupImage = await evaluate(`(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 720;
+    canvas.getContext('2d').drawImage(document.querySelector('#pickupQrImage'), 0, 0, 720, 720);
+    return canvas.toDataURL('image/png');
+  })()`);
+  const pickupFile = path.join(output, 'reward-pickup-qr.png');
+  fs.writeFileSync(pickupFile, Buffer.from(pickupImage.split(',')[1], 'base64'));
+  await click('#modalClose');
+  await call('Emulation.clearDeviceMetricsOverride');
+  results.push({ check: 'Buyers can reopen a scannable reward pickup QR from history on a phone', passed: true });
+
+  await logout();
+  await login(seller);
+  const uploadPickup = async file => {
+    const { root } = await call('DOM.getDocument');
+    const { nodeId } = await call('DOM.querySelector', { nodeId: root.nodeId, selector: '#rewardScanFile' });
+    await call('DOM.setFileInputFiles', { nodeId, files: [file] });
+  };
+  await uploadPickup(qrFile);
+  await waitFor(`document.querySelector('#rewardScanStatus')?.textContent.includes('not a Gunpla Hub reward QR')`, 'receipt rejected at reward pickup');
+  assert.equal(await evaluate(`Boolean(document.querySelector('#confirmRewardPickup'))`), false);
+  await simulateCamera(pickupImage);
+  await click('#rewardCameraStart');
+  await waitFor(`Boolean(document.querySelector('#confirmRewardPickup')) && window.testCameraTrack?.readyState === 'ended'`, 'reward camera verifies and stops');
+  assert.equal(await evaluate(`document.querySelector('#rewardPickupResult').textContent.includes(${JSON.stringify(panelPickup.title)})`), true);
+  const panelStatus = async () => (await api('/buyer/summary', buyerA.token)).data.redemptions.find(row => row.id === panelPickup.id);
+  assert.equal((await panelStatus()).status, 'Ready for pickup');
+  results.push({ check: 'Seller camera rejects receipt codes and verifies the reward without collecting it', passed: true });
+  await click('#confirmRewardPickup');
+  await waitFor(`document.querySelector('#rewardPickupResult').textContent.includes('Pickup confirmed')`, 'QR pickup confirmation');
+  await uploadPickup(pickupFile);
+  await waitFor(`document.querySelector('#rewardPickupResult').textContent.includes('already collected')`, 'repeat reward QR blocked');
+  assert.equal(await evaluate(`Boolean(document.querySelector('#confirmRewardPickup'))`), false);
+  const collected = await panelStatus();
+  assert.equal(collected.status, 'Collected');
+  assert.ok(collected.collectedAt);
+  assert.deepEqual((await api('/buyer/summary', buyerA.token)).data.wallets, afterLimited.wallets);
+  results.push({ check: 'Seller confirms a QR pickup once and a repeat upload cannot issue another reward or spend points', passed: true });
+
+  const pickupCode = afterLimited.redemptions.find(row => row.rewardId === limited.id).code;
+  const submitPickup = () => evaluate(`document.querySelector('#rewardPickupCode').value = '${pickupCode}'; document.querySelector('#rewardPickupForm').requestSubmit();`);
+  await submitPickup();
+  await waitFor(`Boolean(document.querySelector('#confirmRewardPickup'))`, 'verified reward pickup');
+  assert.equal(await evaluate(`document.querySelector('#rewardPickupResult').textContent.includes('Limited decal sheet')`), true);
+  await click('#confirmRewardPickup');
+  await waitFor(`document.querySelector('#rewardPickupResult').textContent.includes('Pickup confirmed')`, 'pickup confirmation');
+  await submitPickup();
+  await waitFor(`document.querySelector('#rewardPickupResult').textContent.includes('already collected')`, 'used code');
+  assert.equal(await evaluate(`Boolean(document.querySelector('#confirmRewardPickup'))`), false);
+  results.push({ check: 'Store verifies a pickup code once and sees a warning on repeat presentation', passed: true });
+  await waitFor(`document.querySelector('${limitedCard}')?.innerText.includes('Sold out')`, 'depleted seller stock');
+  await click(`${limitedCard} .reward-edit`);
+  await evaluate(`document.querySelector('#rewardStock').value = '5'`);
+  assert.equal((await api('/buyer/store/rewards/' + limited.id, seller.token, 'PATCH', {
+    version: depleted.version, stock: 3
+  })).status, 200);
+  await click('#sellerStockRefresh');
+  await waitFor(`document.querySelector('#sellerStockSync').parentElement.dataset.state === 'live'`, 'stock check while editing');
+  assert.equal(await evaluate(`document.querySelector('#rewardStock').valueAsNumber`), 5);
+  await click('#saveStoreReward');
+  await waitFor(`document.querySelector('#sellerRewardError')?.innerText.includes('changed')`, 'stale restock rejected');
+  await click('#cancelStoreReward');
+  await click('#sellerStockRefresh');
+  await waitFor(`document.querySelector('${limitedCard}')?.innerText.includes('3 left')`, 'restock synced after editing');
+  results.push({ check: 'Stock checks preserve a reward draft and sync another session’s restock after a stale edit', passed: true });
+  await call('Emulation.setDeviceMetricsOverride', { width: 320, height: 920, deviceScaleFactor: 1, mobile: true });
+  await click('#addStoreReward');
+  await evaluate(`document.querySelector('#rewardMode').value='product'; document.querySelector('#rewardMode').dispatchEvent(new Event('change'));`);
+  assert.equal(await evaluate(`document.querySelector('#rewardProduct').disabled`), false);
+  assert.equal(await evaluate(`document.querySelector('#rewardStock').disabled`), true);
+  assert.equal(await evaluate(`document.querySelector('#sellerRewards').scrollWidth <= document.querySelector('#sellerRewards').clientWidth + 1`), true);
+  await click('#cancelStoreReward');
+  await call('Emulation.clearDeviceMetricsOverride');
+  results.push({ check: 'Mobile reward form offers shared product inventory without a second stock count', passed: true });
+  await logout();
+  await login(buyerA);
+  await navigate('rewards.html');
+  await waitFor(`document.querySelector('.history-list')?.textContent.includes('Collected')`, 'collected status in buyer reward history');
+  assert.equal(await evaluate(`Boolean(document.querySelector('${panelQrButton}'))`), false);
+  assert.equal(await evaluate(`document.querySelectorAll('.show-pickup-qr').length`), 0);
+  results.push({ check: 'After pickup, buyer history no longer offers either collected reward QR', passed: true });
+  await click(`${redeemLimited}:enabled`);
+  await click('#confirmRedeem');
+  await waitFor(`document.querySelector('#pickupQrImage')?.naturalWidth > 0`, 'QR displayed immediately after redemption');
+  const originalImage = await evaluate(`document.querySelector('#pickupQrImage').src`);
+  const openPass = (await api('/buyer/summary', buyerA.token)).data;
+  const pendingPass = openPass.redemptions.find(row => row.status === 'Ready for pickup');
+  assert.equal(pendingPass.rewardId, limited.id);
+  // Advance the isolated browser clock only. The backend still checks real expiry.
+  await evaluate(`window.testRealNow = Date.now; Date.now = () => window.testRealNow() + 301000; true`);
+  await waitFor(`document.querySelector('#pickupQrImage')?.hidden && !document.querySelector('#refreshPickupQr')?.hidden`, 'expired image hidden');
+  await evaluate(`Date.now = window.testRealNow; true`);
+  await click('#refreshPickupQr');
+  await waitFor(`document.querySelector('#pickupQrImage')?.naturalWidth > 0`, 'renewed pickup QR');
+  assert.notEqual(await evaluate(`document.querySelector('#pickupQrImage').src`), originalImage);
+  const renewedPass = (await api('/buyer/summary', buyerA.token)).data;
+  assert.deepEqual(renewedPass.wallets, openPass.wallets);
+  assert.equal(renewedPass.redemptions.length, openPass.redemptions.length);
+  results.push({ check: 'Expired QR disappears and refreshes without a second redemption or point charge', passed: true });
+  const handedOver = await api('/buyer/store/redemptions/verify', seller.token, 'POST', { code: pendingPass.code, confirm: true });
+  assert.equal(handedOver.status, 200);
+  await waitFor(`document.querySelector('.modal.show #modalBody h2')?.textContent === 'Pickup confirmed' && !document.querySelector('#pickupQrImage')`, 'buyer sees handoff confirmation without refresh');
+  assert.equal(await evaluate(`document.querySelectorAll('.show-pickup-qr').length`), 0);
+  assert.equal(await evaluate(`document.querySelector('.history-list').textContent.includes('Manual code')`), true);
+  results.push({ check: 'An open QR closes after manual fulfillment and buyer history reflects the handoff', passed: true });
   await logout();
   await evaluate(`localStorage.setItem('gunpla.receipts.v1',JSON.stringify([{id:'POISON-RECEIPT',points:999999}]));localStorage.setItem('gunpla.transactions.v1',JSON.stringify([{receiptId:'POISON-RECEIPT',points:999999}]));localStorage.setItem('gunpla.redemptions.v1',JSON.stringify([{title:'POISON-REWARD'}]));`);
   await login(buyerB);
@@ -308,6 +540,13 @@ async function main() {
   assert.equal(other.receipts.length, 0);
   assert.equal(other.redemptions.length, 0);
   results.push({ check: 'Buyer switch clears prior receipts/points/rewards and ignores legacy browser data', passed: true });
+  await mongoose.connection.collection('loyaltywallets').insertOne({
+    buyerId: other.accountId, balance: 75, lifetimeEarned: 75, lifetimeSpent: 0
+  });
+  await navigate('points.html');
+  await waitFor(`document.querySelector('.wallet-review')?.textContent.includes('75 pts')`, 'old balance review notice');
+  assert.equal(await evaluate(`document.querySelector('.wallet h2').textContent`), '0 pts');
+  results.push({ check: 'Unmatched previous points are shown for review and kept out of spendable balances', passed: true });
   for (const width of [1440, 390, 320]) {
     await call('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: width < 640 });
     for (const page of ['login.html', 'receipts.html', 'scanqr.html', 'points.html', 'rewards.html']) {

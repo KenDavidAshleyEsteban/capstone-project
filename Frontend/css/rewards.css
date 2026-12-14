@@ -1,4 +1,82 @@
 /* Rewards page styles */
+.store-rewards {
+  margin: 28px 0;
+  padding-bottom: 28px;
+  border-bottom: 1px solid var(--line);
+}
+
+.store-rewards .buyer-balance {
+  margin-top: 8px;
+}
+
+.store-rewards .buyer-balance b {
+  color: var(--yellow);
+}
+
+.reward-remaining {
+  color: var(--yellow);
+  font-size: .94rem;
+}
+
+#refreshRewards {
+  margin-block: 6px;
+}
+
+.history-list {
+  margin-top: 18px;
+}
+
+.show-pickup-qr {
+  justify-self: start;
+  margin-top: 8px;
+}
+
+.pickup-pass {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.modal-card .pickup-pass :is(h2, h3, p) {
+  margin: 0;
+}
+
+#pickupQrImage {
+  display: block;
+  width: min(100%, 308px);
+  aspect-ratio: 1;
+  background: white;
+  border-radius: 10px;
+  image-rendering: pixelated;
+}
+
+#pickupCountdown {
+  color: var(--yellow);
+  font-variant-numeric: tabular-nums;
+}
+
+.pickup-pass details {
+  max-width: 100%;
+  color: #ced7e3;
+  line-height: 1.5;
+  font-size: .92rem;
+}
+
+.pickup-pass summary {
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.pickup-pass details strong {
+  display: block;
+  margin: 8px 0;
+  user-select: all;
+  font-family: monospace;
+  color: white;
+}
+
 .reward-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -16,7 +94,7 @@
 .reward-grid .info-card small {
   display: block;
   margin-top: auto;
-  color: var(--muted);
+  color: #ced7e3;
   line-height: 1.4;
 }
 

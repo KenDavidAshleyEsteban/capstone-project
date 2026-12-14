@@ -14,6 +14,7 @@ let database, server, browser, socket;
 
 async function main() {
   process.env.NODE_ENV = 'test';
+  delete process.env.GUNPLA_API_URL;
   process.env.JWT_SECRET = 'disposable-video-browser-test-secret';
   process.env.EMAIL_MODE = 'file';
   database = await MongoMemoryServer.create({ binary: {
@@ -95,7 +96,6 @@ async function main() {
     const url = `${origin}/${file}?browserTest=${role}`;
     const script = await call('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
       if (location.origin !== ${JSON.stringify(origin)}) return;
-      window.GUNPLA_API_URL = location.origin + '/api';
       const account = ${JSON.stringify(user ? account(user) : null)};
       if (account) localStorage.setItem('gunpla.account.v1', JSON.stringify(account));
       else localStorage.removeItem('gunpla.account.v1');

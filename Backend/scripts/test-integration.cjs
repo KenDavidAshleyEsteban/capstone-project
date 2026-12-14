@@ -36,6 +36,7 @@ async function main() {
       env: {
         ...process.env,
         NODE_ENV: 'test',
+        GUNPLA_API_URL: '',
         TEST_MONGODB_URI: replica.getUri(),
         JWT_SECRET: 'disposable-integration-tests-only',
         EMAIL_MODE: 'file',

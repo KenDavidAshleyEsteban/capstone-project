@@ -4,11 +4,17 @@ const catalogOwner = require('../middleware/catalogOwner');
 const Product = require('../models/Product');
 const User = require('../models/User');
 const { catalogScope } = require('../controllers/productController');
+const storeRewards = require('../utils/storeRewards');
 
 router.get('/stock', auth, catalogOwner, async (req, res, next) => {
   try {
-    const products = await Product.find(catalogScope(req.catalogOwner)).select('_id id name grade skill price stock status storeId updatedAt __v').lean();
-    res.set('Cache-Control', 'no-store').json({ products, checkedAt: new Date().toISOString() });
+    const owner = req.catalogOwner;
+    const includeRewards = req.query.rewards === '1' && owner.role === 'seller' && owner.isVerified;
+    const [products, rewardVersions] = await Promise.all([
+      Product.find(catalogScope(owner)).select('_id id name grade skill price stock status storeId updatedAt __v').lean(),
+      includeRewards ? storeRewards.versions(String(owner._id)) : undefined
+    ]);
+    res.set('Cache-Control', 'no-store').json({ products, rewardVersions, checkedAt: new Date().toISOString() });
   } catch (error) { next(error); }
 });
 

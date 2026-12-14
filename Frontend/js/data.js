@@ -8,12 +8,7 @@ window.GUNPLA_DATA = {
     { id: "GH-106", name: "Entry Grade RX-78-2", grade: "EG", skill: "Beginner", price: 550, stock: 20, status: "Available", storeId: "mecha-corner", image: "images/modal2.png", tags: ["Budget", "First kit"], description: "A low-cost entry kit made for first-time builders and quick weekend builds." }
   ],
   stores: [],
-  rewards: [
-    { id: "reward-voucher", title: "P100 Store Voucher", cost: 500, store: "Baguio Gunpla Station", description: "Redeem for PHP 100 off your next purchase." },
-    { id: "reward-panel", title: "Free Panel Liner Use", cost: 350, store: "Mecha Corner Baguio", description: "Use store panel lining materials during a build session." },
-    { id: "reward-tools", title: "10% Tool Discount", cost: 650, store: "Runner Gate Hobby", description: "Get 10% off selected tools and finishing accessories." },
-    { id: "reward-workshop", title: "Workshop Seat Pass", cost: 900, store: "North Build Station", description: "Reserve one seat for a beginner or repainting workshop." }
-  ],
+  // Available rewards come from verified sellers via the buyer API.
   seedReceipts: [
     { id: "GH-428391", store: "Baguio Gunpla Station", amount: 3650, points: 365, items: "HG Aerial, RG Nu Gundam", date: "2026-05-07" },
     { id: "GH-571204", store: "Mecha Corner Baguio", amount: 1820, points: 182, items: "Nippers, Sanding Sticks, HG Calibarn", date: "2026-05-08" },

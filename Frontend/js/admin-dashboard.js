@@ -303,7 +303,8 @@ window.GUNPLA_CATALOG = function mountCatalog(container, options) {
     $('productStore').value = product?.storeId || user.id;
     $('storeField').hidden = user.role !== 'admin';
     $('storeHint').textContent = product && !stores.some((store) => store.id === product.storeId)
-      ? 'This product uses a legacy store ID. Select an owner to give them access.' : 'Choose the store that owns this product.';
+      ? 'This product uses a legacy store ID. Select an owner to give them access.'
+      : product ? 'Complete or cancel pending reservations before changing the store owner.' : 'Choose the store that owns this product.';
     photo = product?.image || PLACEHOLDER;
     $('photoUrl').value = /^https?:\/\//.test(photo) ? photo : '';
     $('photoUrlDetails').open = false;

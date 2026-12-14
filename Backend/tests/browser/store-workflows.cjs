@@ -15,6 +15,7 @@ let database, server, browser, socket, call;
 
 async function main() {
   process.env.NODE_ENV = 'test';
+  delete process.env.GUNPLA_API_URL;
   process.env.JWT_SECRET = 'isolated-store-browser-test-secret';
   process.env.EMAIL_MODE = 'file';
   process.env.EMAIL_OUTBOX_DIR = path.join(output, 'email-outbox');
@@ -148,7 +149,6 @@ async function main() {
   await call('Page.enable');
   await call('Runtime.enable');
   await call('Network.enable');
-  await call('Page.addScriptToEvaluateOnNewDocument', { source: "window.GUNPLA_API_URL=location.origin+'/api';" });
   await call('Network.setBlockedURLs', { urls: ['*://*.tile.openstreetmap.org/*', '*://tile.openstreetmap.org/*'] });
   await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
 

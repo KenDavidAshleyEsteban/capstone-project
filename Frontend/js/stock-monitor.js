@@ -50,7 +50,7 @@
           if (!Array.isArray(data.products)) throw new Error('Invalid stock response.');
           if (!active || version !== generation || signal.aborted || suspended || document.hidden) return;
           if (!canUpdate()) { emit('paused'); return; }
-          const changes = await onData(data.products);
+          const changes = await onData(data.products, data.rewardVersions);
           if (!active || version !== generation) return;
           lastChecked = data.checkedAt || new Date().toISOString();
           emit('live', { changes: Number(changes) || 0 });

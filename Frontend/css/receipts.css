@@ -1,4 +1,17 @@
 /* Receipts page styles */
+.receipt-balance {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  margin-bottom: 24px;
+}
+
+.receipt-balance strong {
+  color: var(--yellow);
+  margin-left: 6px;
+}
+
 .receipt-list {
   display: grid;
   gap: 16px;
@@ -23,6 +36,9 @@
 @media (min-width: 641px) {
   .receipt-toolbar {
     grid-template-columns: minmax(0, 1fr) minmax(0, 230px) auto;
+  }
+  .receipt-toolbar:not(:has(select)) {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 }
 

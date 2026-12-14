@@ -21,4 +21,5 @@ const reservationSchema = new mongoose.Schema({
   cancelledAt: Date
 }, { timestamps: true });
 reservationSchema.index({ buyerId: 1, requestId: 1 }, { unique: true });
+reservationSchema.index({ productObjectId: 1, status: 1 });
 module.exports = mongoose.model('Reservation', reservationSchema);

@@ -10,6 +10,11 @@ function configuredUrl(name, env) {
   return url;
 }
 
+function frontendApiUrl(env = process.env) {
+  if (!env.GUNPLA_API_URL?.trim()) return null;
+  return configuredUrl('GUNPLA_API_URL', env).href.replace(/\/+$/, '');
+}
+
 function emailConfig(env = process.env) {
   const backend = configuredUrl('BACKEND_URL', env);
   const frontend = configuredUrl('FRONTEND_URL', env);
@@ -56,7 +61,8 @@ function emailConfig(env = process.env) {
 function validateEnvironment(env = process.env) {
   const missing = ['MONGODB_URI', 'JWT_SECRET'].filter((key) => !env[key]);
   if (missing.length) throw new Error(`Missing required environment variables: ${missing.join(', ')}`);
+  frontendApiUrl(env);
   return emailConfig(env);
 }
 
-module.exports = { emailConfig, validateEnvironment };
+module.exports = { emailConfig, frontendApiUrl, validateEnvironment };

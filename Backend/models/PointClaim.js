@@ -5,6 +5,7 @@ const claimSchema = new mongoose.Schema({
   buyerId: { type: String, required: true, index: true },
   points: { type: Number, required: true, min: 0, validate: Number.isSafeInteger },
   store: { type: String, required: true },
+  storeId: { type: String, required: true },
   date: { type: String, required: true }
 }, { timestamps: true });
 module.exports = mongoose.model('PointClaim', claimSchema);

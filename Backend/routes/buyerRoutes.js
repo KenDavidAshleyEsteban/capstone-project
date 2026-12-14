@@ -15,7 +15,9 @@ const { inventoryStatus } = require('../utils/productValidation');
 const deductStock = require('../utils/deductStock');
 const { today } = require('../utils/saleValidation');
 const { receiptToken, receiptNonce } = require('../utils/receiptToken');
-const rewards = require('../utils/rewardCatalog');
+const { lifetimeMs, rewardToken, rewardIdFromToken } = require('../utils/rewardToken');
+const storeRewards = require('../utils/storeRewards');
+const { addPoints, pendingWallet, migrateWallet } = require('../utils/storeWallets');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const route = (handler) => async (req, res, next) => {
@@ -44,8 +46,17 @@ const publicReceipt = (row) => ({
   date: row.date, amount: row.amount, points: row.points, items: row.items, status: 'Completed',
   claimed: Boolean(row.claimedAt), claimedAt: row.claimedAt
 });
-const publicClaim = (row) => ({ id: row.id, receiptId: row.receiptId, points: row.points, store: row.store, date: row.date, type: 'earn' });
-const publicRedemption = (row) => ({ id: row.id, rewardId: row.rewardId, title: row.title, cost: row.cost, store: row.store, status: row.status, date: row.date, code: row.code });
+const publicClaim = (row) => ({ id: row.id, receiptId: row.receiptId, points: row.points, storeId: row.storeId, store: row.store, date: row.date, type: 'earn' });
+const publicRedemption = (row) => ({ id: row.id, rewardId: row.rewardId, title: row.title, description: row.description,
+  cost: row.cost, storeId: row.storeId, store: row.store, status: row.status, date: row.date,
+  code: row.code, collectedAt: row.collectedAt, fulfillmentMethod: row.fulfillmentMethod });
+function qrSvg(payload) {
+  const qr = qrcode(0, 'M');
+  qr.addData(payload);
+  qr.make();
+  return qr.createSvgTag({ cellSize: 12 });
+}
+const storeName = (owner) => owner.storeName || `${owner.username}'s store`;
 async function transaction(work) {
   // A concurrent idempotent retry may hit a unique index before seeing the winner.
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -77,28 +88,126 @@ const storeOwner = (req) => {
   return String(req.commerceUser._id);
 };
 
+// The unique receiptId on PointClaim protects both pickup credits and older QR claims.
+async function creditReceipt(receipt, date, session) {
+  const { buyerId, points, storeId, store } = receipt;
+  const [claim] = await PointClaim.create([{
+    id: `PNT-${randomUUID()}`, buyerId, receiptId: receipt.id, points, storeId, store, date
+  }], { session });
+  const wallet = await addPoints(receipt, session);
+  return { claim, balance: wallet.balance };
+}
+
 router.get('/summary', route(async (req, res) => {
   const buyerId = buyer(req);
-  const [reservations, receipts, wallet, claims, redemptions] = await Promise.all([
-    Reservation.find({ buyerId }).sort({ createdAt: -1 }).lean(),
+  const legacyReviewBalance = await pendingWallet(buyerId)
+    ? await transaction(session => migrateWallet(buyerId, session)) : null;
+  const reservations = await Reservation.find({ buyerId }).sort({ createdAt: -1 }).lean();
+  const [receipts, wallets, claims, redemptions] = await Promise.all([
     BuyerReceipt.find({ buyerId }).sort({ createdAt: -1 }).lean(),
-    LoyaltyWallet.findOne({ buyerId }).lean(),
+    LoyaltyWallet.find({ buyerId }).select('storeId store balance lifetimeEarned lifetimeSpent -_id').sort({ balance: -1, storeId: 1 }).lean(),
     PointClaim.find({ buyerId }).sort({ createdAt: -1 }).lean(),
     RewardRedemption.find({ buyerId }).sort({ createdAt: -1 }).lean()
   ]);
-  res.json({ accountId: buyerId, balance: wallet?.balance || 0, reservations: reservations.map(publicReservation), receipts: receipts.map(publicReceipt), transactions: claims.map(publicClaim), redemptions: redemptions.map(publicRedemption) });
+  if (wallets.length) {
+    const owners = await User.find({ _id: { $in: wallets.map(w => w.storeId) }, role: { $in: ['seller', 'admin'] } })
+      .select('username storeName').lean();
+    const names = new Map(owners.map(owner => [String(owner._id), storeName(owner)]));
+    for (const wallet of wallets) wallet.store = names.get(wallet.storeId) || wallet.store;
+  }
+  // The sum is informational only. There is no pooled debit path.
+  const balance = wallets.reduce((sum, wallet) => sum + wallet.balance, 0);
+  const purchases = receipts.map(publicReceipt);
+  if (legacyReviewBalance !== null) {
+    const credited = new Set(claims.filter(c => c.storeId).map(c => c.receiptId));
+    for (const row of purchases) {
+      if (row.claimed && row.points > 0 && !credited.has(row.id)) row.needsReview = true;
+    }
+  }
+  res.json({ accountId: buyerId, wallets, balance, legacyReviewBalance, reservations: reservations.map(publicReservation),
+    receipts: purchases, transactions: claims.map(publicClaim), redemptions: redemptions.map(publicRedemption) });
 }));
-router.get('/rewards', route(async (req, res) => { buyer(req); res.json({ rewards }); }));
+router.get('/reservations/pending', route(async (req, res) => {
+  const pending = await Reservation.find({ buyerId: buyer(req), status: 'Reserved' }).select('id -_id').lean();
+  res.json({ ids: pending.map(row => row.id) });
+}));
+function seller(req) {
+  if (req.commerceUser.role !== 'seller') throw fail(403, 'A seller account is required.');
+  return String(req.commerceUser._id);
+}
+router.get('/store/rewards', route(async (req, res) => {
+  res.json(await storeRewards.settings(seller(req)));
+}));
+router.put('/store/rewards', route(async (req, res) => {
+  const storeId = seller(req);
+  fields(req.body, ['rewardIds']);
+  await transaction(session => storeRewards.setTemplates(storeId, req.body.rewardIds, session));
+  res.json(await storeRewards.settings(storeId));
+}));
+const rewardFields = ['title', 'description', 'cost', 'enabled', 'stock', 'productId'];
+async function saveReward(req, res) {
+  const storeId = seller(req);
+  const archive = req.method === 'DELETE';
+  const id = req.params.id;
+  fields(req.body, archive ? ['version'] : id ? [...rewardFields, 'version'] : rewardFields);
+  if (!archive && id && !rewardFields.some(field => Object.hasOwn(req.body, field))) throw fail(400, 'Choose a reward detail to change.');
+  await transaction(session => storeRewards.save(storeId, id, req.body, archive, session));
+  res.status(id ? 200 : 201).json(await storeRewards.settings(storeId));
+}
+router.post('/store/rewards', route(saveReward));
+router.patch('/store/rewards/:id', route(saveReward));
+router.delete('/store/rewards/:id', route(saveReward));
+router.get('/rewards', route(async (req, res) => {
+  buyer(req);
+  res.json({ rewards: await storeRewards.catalog() });
+}));
+router.get('/redemptions/:id/status', route(async (req, res) => {
+  const record = await RewardRedemption.findOne({ id: req.params.id, buyerId: buyer(req) })
+    .select('status collectedAt fulfillmentMethod -_id').lean();
+  if (!record) throw fail(404, 'Reward pickup not found.');
+  res.json(record);
+}));
+router.get('/redemptions/:id/qr', route(async (req, res) => {
+  const record = await RewardRedemption.findOne({ id: req.params.id, buyerId: buyer(req) })
+    .select('id storeId status').lean();
+  if (!record) throw fail(404, 'Reward pickup not found.');
+  if (!record.storeId) throw fail(409, 'This older reward needs manual store review.');
+  if (record.status !== 'Ready for pickup') throw fail(409, 'This reward was already collected.');
+  const serverTime = new Date();
+  const expiresAt = new Date(serverTime.getTime() + lifetimeMs);
+  const svg = qrSvg(rewardToken(record.id, expiresAt.getTime()));
+  res.json({ image: 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64'), expiresAt, serverTime });
+}));
+router.post('/store/redemptions/verify', route(async (req, res) => {
+  const storeId = seller(req);
+  fields(req.body, ['code', 'token', 'confirm']);
+  const { code, token, confirm = false } = req.body;
+  const scanned = token !== undefined;
+  if (scanned === (code !== undefined) || typeof confirm !== 'boolean') {
+    throw fail(400, 'Scan one reward QR or enter one pickup code.');
+  }
+  if (!scanned && (typeof code !== 'string' || !/^[a-f0-9]{24}$/i.test(code.trim()))) {
+    throw fail(400, 'Enter the 24-character pickup code from the buyer’s reward.');
+  }
+  const filter = scanned ? { storeId, id: rewardIdFromToken(token) } : { storeId, code: code.trim().toUpperCase() };
+  if (confirm) {
+    const collected = await RewardRedemption.findOneAndUpdate({ ...filter, status: 'Ready for pickup' },
+      { $set: { status: 'Collected', collectedAt: new Date(), collectedBy: storeId, fulfillmentMethod: scanned ? 'qr' : 'manual' } },
+      { returnDocument: 'after', runValidators: true }).select('-code');
+    if (collected) return res.json({ redemption: publicRedemption(collected) });
+  }
+  const record = await RewardRedemption.findOne(filter).select('-code').lean();
+  if (!record) throw fail(404, 'No reward with that code was issued by your store.');
+  if (confirm) throw fail(409, 'This reward was already collected. Do not issue it again.');
+  res.json({ redemption: publicRedemption(record) });
+}));
 router.get('/receipts/:id/qr', route(async (req, res) => {
   const buyerId = buyer(req);
   const receipt = await BuyerReceipt.findOne({ id: req.params.id, buyerId }).select('+qrNonce');
   if (!receipt) throw fail(404, 'Receipt not found.');
   if (receipt.claimedAt) throw fail(409, 'The points from this receipt have already been claimed.');
   if (!receipt.qrNonce) throw fail(409, 'No QR code is available for this receipt.');
-  const qr = qrcode(0, 'M');
-  qr.addData(receiptToken(receipt.qrNonce));
-  qr.make();
-  res.type('image/svg+xml').send(qr.createSvgTag({ cellSize: 12 }));
+  res.type('image/svg+xml').send(qrSvg(receiptToken(receipt.qrNonce)));
 }));
 router.get('/store/reservations', route(async (req, res) => {
   const storeId = storeOwner(req);
@@ -127,7 +236,7 @@ router.post('/reservations', route(async (req, res) => {
     if (!product) throw fail(409, 'Not enough stock is available for pickup. Refresh the catalog.');
     const [reservation] = await Reservation.create([{
       id: `RSV-${randomUUID()}`, buyerId, customer: req.commerceUser.username,
-      storeId: product.storeId, store: owner.storeName || `${owner.username}'s store`,
+      storeId: product.storeId, store: storeName(owner),
       productObjectId: product._id, productId: product.id, name: product.name, image: product.image, grade: product.grade,
       quantity: req.body.quantity, unitPrice: product.price, amount: Math.round(product.price * 100) * req.body.quantity / 100,
       requestId: key, fingerprint
@@ -148,8 +257,8 @@ router.patch('/reservations/:id', route(async (req, res) => {
     if (row.status === req.body.status) return row;
     if (row.status !== 'Reserved') throw fail(409, 'This reservation is already completed or cancelled.');
     if (req.body.status === 'Cancelled') {
-      const product = await Product.findById(row.productObjectId).session(session);
-      if (!product) throw fail(409, 'The reserved product needs a store inventory review before cancellation.');
+      const product = await Product.findOne({ _id: row.productObjectId, storeId: row.storeId }).session(session);
+      if (!product) throw fail(409, 'The original store no longer holds this product. Ask an admin to review the reservation before cancellation.');
       product.stock += row.quantity;
       product.status = inventoryStatus(product.stock, product.status);
       await product.save({ session });
@@ -165,11 +274,13 @@ router.patch('/reservations/:id', route(async (req, res) => {
         source: 'sale', status: 'Completed', category: 'Kit', deductStock: false,
         lineItems: [{ productId: row.productId, name: row.name, grade: row.grade, quantity: row.quantity, unitPrice: row.unitPrice }]
       }], { session });
-      await BuyerReceipt.create([{
-        id: `RCP-${randomUUID()}`, reservationId: row.id, saleId, buyerId: row.buyerId, storeId: row.storeId,
-        store: row.store, date, amount: row.amount, points, items, qrNonce: randomBytes(32).toString('base64url')
-      }], { session });
       row.completedAt = new Date();
+      const [receipt] = await BuyerReceipt.create([{
+        id: `RCP-${randomUUID()}`, reservationId: row.id, saleId, buyerId: row.buyerId, storeId: row.storeId,
+        store: row.store, date, amount: row.amount, points, items, claimedAt: row.completedAt,
+        qrNonce: randomBytes(32).toString('base64url')
+      }], { session });
+      if (points > 0) await creditReceipt(receipt, date, session);
     }
     row.status = req.body.status;
     await row.save({ session });
@@ -185,21 +296,17 @@ router.post('/claims', route(async (req, res) => {
   const result = await transaction(async (session) => {
     const receipt = await BuyerReceipt.findOne({ buyerId, qrNonce: nonce }).session(session);
     if (!receipt) throw fail(404, 'Receipt not found for your account.');
+    await migrateWallet(buyerId, session);
     const prior = await PointClaim.findOne({ receiptId: receipt.id, buyerId }).session(session);
     if (prior) {
-      const wallet = await LoyaltyWallet.findOne({ buyerId }).session(session);
+      const wallet = await LoyaltyWallet.findOne({ buyerId, storeId: receipt.storeId }).session(session);
       return { receipt, claim: prior, balance: wallet?.balance || 0, created: false };
     }
     if (receipt.claimedAt) throw fail(409, 'The points from this receipt have already been claimed.');
-    const [claim] = await PointClaim.create([{
-      id: `PNT-${randomUUID()}`, buyerId, receiptId: receipt.id, points: receipt.points, store: receipt.store, date: today()
-    }], { session });
-    const wallet = await LoyaltyWallet.findOneAndUpdate({ buyerId }, {
-      $inc: { balance: receipt.points, lifetimeEarned: receipt.points }, $setOnInsert: { buyerId, lifetimeSpent: 0 }
-    }, { returnDocument: 'after', upsert: true, session, runValidators: true, setDefaultsOnInsert: false });
+    const { claim, balance } = await creditReceipt(receipt, today(), session);
     receipt.claimedAt = new Date();
     await receipt.save({ session });
-    return { receipt, claim, balance: wallet.balance, created: true };
+    return { receipt, claim, balance, created: true };
   });
   res.status(result.created ? 201 : 200).json({
     receipt: publicReceipt(result.receipt), transaction: publicClaim(result.claim), balance: result.balance,
@@ -208,25 +315,32 @@ router.post('/claims', route(async (req, res) => {
 }));
 router.post('/redemptions', route(async (req, res) => {
   const buyerId = buyer(req);
-  fields(req.body, ['rewardId', 'requestId']);
+  fields(req.body, ['rewardId', 'storeId', 'requestId', 'revision']);
   const key = requestId(req.body.requestId);
-  if (typeof req.body.rewardId !== 'string') throw fail(400, 'Choose a reward.');
-  const reward = rewards.find((item) => item.id === req.body.rewardId);
-  if (!reward) throw fail(404, 'Reward not found.');
+  const { storeId, rewardId, revision = 0 } = req.body;
+  if (typeof storeId !== 'string' || !/^[a-f0-9]{24}$/.test(storeId)) throw fail(400, 'Choose a store.');
+  if (typeof rewardId !== 'string' || !rewardId || rewardId.length > 100) throw fail(400, 'Choose a reward.');
+  if (!Number.isSafeInteger(revision) || revision < 0) throw fail(400, 'Refresh the reward and try again.');
   const result = await transaction(async (session) => {
+    await migrateWallet(buyerId, session);
     const existing = await RewardRedemption.findOne({ buyerId, requestId: key }).session(session);
     if (existing) {
-      if (existing.rewardId !== reward.id) throw fail(409, 'This request already redeemed a different reward.');
-      const wallet = await LoyaltyWallet.findOne({ buyerId }).session(session);
+      if (existing.rewardId !== rewardId || existing.storeId !== storeId) throw fail(409, 'This request already redeemed a different reward or store.');
+      const wallet = await LoyaltyWallet.findOne({ buyerId, storeId }).session(session);
       return { redemption: existing, balance: wallet?.balance || 0, created: false };
     }
-    const wallet = await LoyaltyWallet.findOneAndUpdate({ buyerId, balance: { $gte: reward.cost } }, {
+    const owner = await User.findOne({ _id: storeId, role: 'seller', isVerified: true })
+      .select('storeName username').session(session).lean();
+    if (!owner) throw fail(404, 'This reward is unavailable at the selected store.');
+    const reward = await storeRewards.takeOne(storeId, rewardId, revision, session);
+    const wallet = await LoyaltyWallet.findOneAndUpdate({ buyerId, storeId, balance: { $gte: reward.cost } }, {
       $inc: { balance: -reward.cost, lifetimeSpent: reward.cost }
     }, { returnDocument: 'after', session, runValidators: true });
-    if (!wallet) throw fail(409, 'You do not have enough points for this reward.');
+    if (!wallet) throw fail(409, 'You do not have enough points at this store.');
     const [redemption] = await RewardRedemption.create([{
       id: `RWD-${randomUUID()}`, buyerId, requestId: key, rewardId: reward.id, title: reward.title,
-      cost: reward.cost, store: reward.store, date: today(), code: randomBytes(12).toString('hex').toUpperCase()
+      description: reward.description, productId: reward.productId,
+      cost: reward.cost, storeId, store: storeName(owner), date: today(), code: randomBytes(12).toString('hex').toUpperCase()
     }], { session });
     return { redemption, balance: wallet.balance, created: true };
   });

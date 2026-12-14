@@ -20,13 +20,16 @@ For actual email delivery, set `EMAIL_MODE=resend`, `RESEND_API_KEY`, and `EMAIL
 
 Verification links expire after 24 hours. Login and registration offer **Resend verification email** for pending accounts, expired links, and delivery failures. Successful sends have a 60-second resend cooldown. A rejected provider response returns HTTP 503 and leaves the account recoverable immediately through resend. Old verification links issued before the hashed-token upgrade must be replaced through resend. Existing unverified admin accounts also need email verification; seeding preserves existing credentials.
 
-The backend serves the frontend and API together. VS Code Live Server on ports 5500/5501 is also supported with the API running on port 5000. For a different API host, set `window.GUNPLA_API_URL` before loading the frontend scripts.
+By default the browser uses `/api` on the page's own origin, including its port. Staging and production can serve the same files without changing a hostname in source. Local file previews and loopback Live Server ports 5500/5501 use `http://localhost:5000/api`.
+
+For separate hosts, set the optional public `GUNPLA_API_URL` in the Express environment to the full API base, including its path, for example `https://api.example.com/api`. Restart the server. Production requires HTTPS. A separately hosted static frontend can set `window.GUNPLA_API_URL` before loading `js/session.js`. That browser setting takes precedence. Keep secrets out of both values. The email verification settings `BACKEND_URL` and `FRONTEND_URL` are independent.
 
 All frontend pages share `Frontend/images/Wallpaper23.jpg` as their background through `css/base.css`. The fixed decorative layer uses `background-size: cover` to fill desktop and phone viewports without stretching or tiling. Portrait screens position the image at 68% horizontally to keep the Gundam visible; a dark overlay keeps content readable. The previous Galaxy animation is no longer loaded.
 
 ## Catalog behavior
 
 - Admins can manage every product and assign it to a registered store owner. Sellers can create and edit only products whose `storeId` matches their user ID; the API verifies the current account role from MongoDB.
+- A product can change store owners only after every pending reservation has been completed or cancelled. A blocked transfer returns HTTP 409 and saves none of the requested changes. Cancellation returns stock once to the original store. If a historical reservation and product already have different owners, cancellation returns HTTP 409 and leaves both records unchanged for admin reconciliation.
 - Older products may have store slugs such as `baguio-station`. An admin can edit each product and select its actual store owner to make it available in that seller's catalog. Store names are never used as proof of ownership.
 - SKU values are unique. Leave the SKU blank for a new product to generate one automatically.
 - Stock must be a nonnegative whole number. Automatic availability is out of stock at 0 units, low stock at 1–5, and available at 6+. Pre-order and Restock Soon can be selected explicitly.
@@ -39,9 +42,48 @@ Buyers reserve a catalog kit for in-store pickup. Reserving holds stock atomical
 
 Buyer reservations and stock-deducting seller sales share a conditional atomic `findOneAndUpdate`: the database matches `stock >= requested quantity`, then updates stock, availability, and the product version in one operation. Two buyers requesting the last unit get one successful reservation and one HTTP 409 conflict; stock stays at zero. The operation runs in the same transaction as the reservation or sale, so a failed save rolls back the deduction. Retrying the same request ID returns the saved result without deducting again, including a seller sale that consumed the last unit. Stale catalog edits cannot overwrite the resulting inventory version. `Backend/tests/stockConcurrency.integration.test.js` covers these races and rollback using a disposable replica set.
 
-After the store completes pickup, open **Receipts → View QR**. Scan the receipt QR with a camera on another device, or choose **Save QR image** and upload the PNG on **Scan QR** on the same device. Once the scanner reads the code, choose **Claim receipt points**. The backend verifies the signed code and receipt ownership and awards `floor(purchase amount / PHP10)` points once. Camera access needs HTTPS or localhost. The app bundles the QR encoder and reader.
+Once the store or an admin confirms payment and pickup, the buyer automatically earns **1 point per full ₱10** of the reserved purchase total. The sale, receipt and points are saved together. Repeated confirmations earn nothing extra. Purchases below ₱10 still receive a receipt. Open Receipts, Points and Rewards pages check for pending pickup changes every 15 seconds while visible and idle.
 
-The **Points** and **Rewards** pages load the current account's persisted wallet and activity. Reward costs come from the backend; transactions prevent simultaneous claims or redemptions from double-awarding or overspending. A redemption saves a pickup code and status. The four configured rewards are defined in `Backend/utils/rewardCatalog.js`; store fulfillment is arranged directly with the listed store. Manual walk-in seller sales have no buyer attribution and therefore do not generate claimable buyer points.
+For older unclaimed receipts, open **Receipts → View QR**. Scan the code with another device or save and upload the QR image on **Scan QR**, then choose **Claim receipt points**. The backend checks receipt ownership and prevents repeat claims. Camera access requires HTTPS or localhost.
+
+### Store wallets and rewards
+
+- **Points** shows one wallet per buyer and catalog owner. A store means the seller account identified by the product's `storeId`. Multiple directory listings belonging to that account share a wallet. Two sellers with the same display name stay separate. A short ID appears alongside the name to help distinguish them.
+- **Receipts** displays an informational total across wallets. Points from a pickup or older QR claim go to the store on the receipt, including when an admin confirms that seller's pickup. Walk-in sales without a buyer account do not generate buyer points.
+- **Seller Dashboard → Store rewards** lets verified sellers create their own rewards or customize one of four starter rewards. Set a title, description, point cost and stock source, then enable the offer for buyers. A new reward starts paused unless the seller enables it. Only the owning seller can edit, restock, pause or resume it. Custom rewards can also be archived. Admin-owned products can accrue points but cannot offer seller rewards.
+- **Rewards** groups offers by store and shows available points, any shortfall and remaining stock. A 350-point reward requires 350 points in that wallet, even if the buyer has enough across several stores. Sold-out rewards cannot be redeemed. **Refresh rewards** checks for new stock and updated terms.
+
+### Reward inventory and pickup
+
+| Stock source | Deduction per redemption | Where to restock |
+| --- | --- | --- |
+| Dedicated units or slots | One reward unit or service slot | Edit the reward's remaining count |
+| Shared catalog product | One available unit of the linked product, shared with reservations and sales | Products or Stock Control |
+| Unlimited | No stock deduction | No restock required |
+
+The dashboard's 15-second stock checks compare reward versions and linked products. Cards refresh after changes while the editor is closed. A stale save asks the seller to refresh. A missing, reassigned or unavailable linked product stops redemption. Pausing or archiving an offer preserves existing pickup codes.
+
+### Single-use reward pickup
+
+1. **Buyer** — The pickup QR appears immediately after redemption. Reopen it under **Rewards → Your reward pickup records → Show pickup QR**. Each signed QR lasts five minutes. Select **Refresh QR** after expiry to get a new image without spending more points. Keep the image and manual code private.
+2. **Seller** — Open **Seller Dashboard → Store rewards → Scan pickup QR**. Allow camera access over HTTPS or localhost, or upload the buyer’s QR image. If scanning is unavailable, the buyer can reveal the 24-character manual code and the seller can enter it under **Verify code**. Receipt codes for earning points cannot be used here.
+3. **Handoff** — Check the reward, store and pickup reference. Scanning previews the record. Select **Confirm pickup** and wait for a successful response before handing over the item. If a connection drops, verify again to check the saved status. If a QR expires before confirmation, ask the buyer to refresh it and rescan. Never issue a second item for a collected reward.
+
+The buyer's open QR checks status every four seconds while visible. The history entry shows the time and method of collection. Earlier rewards without an owning store ID need manual review.
+
+Only the buyer who redeemed the reward can fetch `GET /api/buyer/redemptions/:id/qr` and `GET /api/buyer/redemptions/:id/status`. QR images are generated on demand, signed separately from receipt tokens using the existing `RECEIPT_QR_SECRET` or `JWT_SECRET` fallback, and contain no manual pickup code. Every unexpired QR and the manual code refer to the same single-use record. Only the issuing seller can verify or confirm it through `POST /api/buyer/store/redemptions/verify`. A conditional update from **Ready for pickup** to **Collected** records the seller, time and method. Verification and fulfillment never debit the wallet or inventory again.
+
+The API accepts `GET` and `POST` on `/api/buyer/store/rewards` and versioned `PATCH` and `DELETE` on `/api/buyer/store/rewards/:id`. The seller account determines ownership. `POST /api/buyer/redemptions` takes `storeId`, `rewardId`, the displayed `revision` and a unique `requestId`. The server checks the current price and terms, then saves the stock deduction, store wallet debit and pickup record in one transaction. A retry returns the original record, including after an archive. The summary's `balance` is informational. Claim and redemption responses return the affected store's balance.
+
+At startup, the server initializes `storerewards` and imports earlier `User.rewardIds` opt-ins as unlimited starter rewards. Existing edits are preserved, and the old field is cleared only after copying. New stores begin with the starter rewards paused. No manual import is required.
+
+### Upgrading existing wallets
+
+Deploy the frontend and backend together and stop older backend instances before accepting new purchases. The new `storeloyaltywallets` collection has a unique compound index on `buyerId` and `storeId`. The old `loyaltywallets` collection and its buyer-only index remain intact. No manual index drop or migration command is needed.
+
+On the first summary, claim or redemption, the server matches older point claims to the buyer's receipts. Earlier pooled spending consumes the oldest credits first because historical redemptions lack a funding store. The migration saves the split and marks the original wallet with `migratedAt` in one transaction. It preserves the unspent total, original pickup records and codes.
+
+If receipts, claims or redemptions disagree with the original totals, the buyer sees a review notice and can continue using new earnings. Review that buyer's historical records against the original purchases and correct the discrepancy. The next summary retries the migration. Never assign credits by a display name.
 
 Signing out or switching accounts clears visible buyer state. Legacy browser demo receipts, reservations, balances, and rewards are discarded and never imported as real purchases. Seller offers use account-specific browser keys.
 
@@ -111,4 +153,4 @@ npm run test:browser
 
 Integration coverage includes authentication and verification recovery, inventory and seller permissions, sale/reservation retries and overselling, receipt privacy, concurrent QR claims and reward redemptions, revenue history, events/RSVP capacity and ownership, and moderated video upload/review/playback. Email uses private file output; the provider-rejection case uses a simulated external response and sends nothing.
 
-`test:browser` also owns a temporary replica set, starts the real Express app, and opens an isolated headless Chromium profile. It verifies registration and email links, browser logins, buyer reservation, seller pickup completion, QR image upload, simulated camera scanning, points, reward redemption, and buyer switching with poisoned legacy browser data. It checks buyer pages at 1440, 390, and 320 px and saves evidence under `.tmp/browser-workflows`. Edge/Chrome/Chromium is detected automatically; set `BROWSER_PATH` if installed elsewhere. A physical camera and live email-provider delivery require separate environment-specific checks.
+`test:browser` also owns a temporary replica set, starts the real Express app, and opens an isolated headless Chromium profile. It verifies registration and email links, browser logins, buyer reservation, seller pickup completion, QR image upload, simulated camera scanning, store points, seller reward editing, inventory conflicts, redemption, one-time pickup and account switching. It checks buyer pages at 1440, 390, and 320 px and saves evidence under `.tmp/browser-workflows`. Edge/Chrome/Chromium is detected automatically. Set `BROWSER_PATH` if installed elsewhere. A physical camera and live email-provider delivery require separate environment-specific checks.

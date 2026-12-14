@@ -1,4 +1,5 @@
 const Product = require('../models/Product');
+const Reservation = require('../models/Reservation');
 const User = require('../models/User');
 const mongoose = require('mongoose');
 const { validateProduct, InputError } = require('../utils/productValidation');
@@ -51,6 +52,19 @@ async function updateProduct(req, res, next) {
     }
     const data = validateProduct(body, product);
     await validateStore(data.storeId, req.catalogOwner, product);
+    if (data.storeId !== product.storeId) {
+      // A reservation deducts stock and increments this product's version in
+      // one transaction. Optimistic save rejects a hold made after this check.
+      const pending = await Reservation.exists({ productObjectId: product._id, status: 'Reserved' });
+      if (pending) {
+        return res.status(409).json({
+          field: 'storeId',
+          message: 'Complete or cancel all pending reservations for this product before changing its store owner.'
+        });
+      }
+    }
+    // Older products can lack a version. Guard their first edit as well.
+    if (product.__v == null) product.$where = { __v: { $exists: false } };
     Object.assign(product, data);
     res.json(await product.save());
   } catch (error) { next(error); }

@@ -44,7 +44,9 @@
   let activeStockMonitor;
   let drawPublicProducts;
   let buyerSnapshot = null;
+  let pickupTimer;
   let stopScanner = () => {};
+  let stopPickupQr = () => {};
   let modalRevision = 0;
   const reservationRequests = new Map();
   const sellerRevenueSettings = { period: "daily", days: 28 };
@@ -90,6 +92,8 @@
   }
 
   function clearBuyerState() {
+    stopPickupQr();
+    clearTimeout(pickupTimer);
     buyerSnapshot = null;
     reservationRequests.clear();
     stopScanner();
@@ -102,11 +106,38 @@
   }
 
   async function loadBuyerSummary() {
+    clearTimeout(pickupTimer);
     buyerSnapshot = null;
     const summary = await buyerClient().summary();
     if (summary.accountId !== currentAccount()?.id) throw new Error("Account changed. Sign in again.");
     buyerSnapshot = summary;
+    watchPickups(summary);
     return summary;
+  }
+
+  // Check only pending IDs while a buyer is waiting, without downloading receipt history on every poll.
+  function watchPickups(summary) {
+    const pending = new Set(summary.reservations.filter(row => row.status === "Reserved").map(row => row.id));
+    if (!pending.size) return;
+    const client = buyerClient();
+    const canRefresh = () => !document.hidden && !byId("modal")?.classList.contains("show")
+      && !document.activeElement?.matches("input, select, textarea");
+    async function check() {
+      if (buyerSnapshot !== summary) return;
+      if (canRefresh()) {
+        try {
+          const { ids } = await client.pendingReservations();
+          if (buyerSnapshot !== summary) return;
+          if (canRefresh() && (ids.length !== pending.size || ids.some(id => !pending.has(id)))) {
+            return pages[page]();
+          }
+        } catch (error) {
+          if (error.code === "ACCOUNT_CHANGED" || [401, 403].includes(error.status)) return;
+        }
+      }
+      if (buyerSnapshot === summary) pickupTimer = setTimeout(check, 15000);
+    }
+    pickupTimer = setTimeout(check, 15000);
   }
 
   const defaultSellerOffers = [
@@ -158,10 +189,6 @@
     if (id) write(`${keys.sellerOffers}:${id}`, offers);
   }
 
-  function pointsBalance() {
-    return buyerSnapshot?.accountId === currentAccount()?.id ? Number(buyerSnapshot.balance || 0) : 0;
-  }
-
   function navItem(id, label, href, role = "") {
     const roleAttr = role ? ` role="${role}"` : "";
     const activePage = page === "seller" && ["products", "stores", "events"].includes(sellerView) ? `seller-${sellerView}` : page;
@@ -203,6 +230,7 @@
         navMenu("seller-analytics", "Analytics", [
           { id: "seller-predictions", label: "Predictions", href: `${sellerHome}#sellerPredictions` },
           { id: "seller-offers", label: "Offers & Services", href: `${sellerHome}#sellerOffers` },
+          { id: "seller-rewards", label: "Store rewards", href: `${sellerHome}#sellerRewards` },
           { id: "seller-stock", label: "Stock Control", href: `${sellerHome}#sellerStock` },
           { id: "seller-insights", label: "Insights", href: `${sellerHome}#sellerInsights` }
         ])
@@ -218,7 +246,6 @@
     ];
     const buyerLinks = [
       { id: "receipts", label: "Receipts", href: "receipts.html" },
-      { id: "scan", label: "Scan QR", href: "scanqr.html" },
       { id: "points", label: "Points", href: "points.html" },
       { id: "rewards", label: "Rewards", href: "rewards.html" }
     ];
@@ -234,6 +261,7 @@
   }
 
   function shell(content) {
+    stopPickupQr();
     modalRevision += 1;
     stopScanner();
     activeStockMonitor?.stop();
@@ -302,6 +330,7 @@
   }
 
   function openModal(html) {
+    stopPickupQr();
     modalRevision += 1;
     byId("modalBody").innerHTML = html;
     byId("modal").classList.add("show");
@@ -310,6 +339,7 @@
   }
 
   function closeModal() {
+    stopPickupQr();
     modalRevision += 1;
     byId("modal")?.classList.remove("show");
     byId("modal")?.setAttribute("aria-hidden", "true");
@@ -494,7 +524,7 @@
     try {
       const result = await buyerClient().reserve(product._id || product.id, reservationRequests.get(requestKey));
       reservationRequests.delete(requestKey);
-      openModal(`<h2>Reservation created</h2><p>${escapeHtml(result.reservation?.name || product.name)} is reserved for pickup. A receipt becomes available after the store confirms your completed purchase.</p><a class="primary-btn" href="receipts.html">View reservations</a>`);
+      openModal(`<h2>Reservation created</h2><p>${escapeHtml(result.reservation?.name || product.name)} is reserved for pickup. Once the store confirms payment and pickup, your receipt and loyalty points will appear automatically.</p><a class="primary-btn" href="receipts.html">View reservations</a>`);
       activeStockMonitor?.refresh();
     } catch (error) {
       if (error.status && error.status < 500) reservationRequests.delete(requestKey);
@@ -531,14 +561,14 @@
         <div>
           <p class="kicker">Local hobby commerce platform</p>
           <h1>Discover. Build. Claim rewards.</h1>
-          <p class="hero-text">Gunpla Hub connects Baguio builders with local stores, live stock labels, digital receipts, QR point claiming, and seller analytics that help stores stock smarter.</p>
+          <p class="hero-text">Find kits at local stores in Baguio, check live stock, and earn loyalty points automatically when you pick up your order.</p>
           <div class="hero-actions"><a class="primary-btn" href="discover.html">Browse kits</a><a class="ghost-btn" href="beginner-guide.html">Beginner guide</a><a class="ghost-btn" href="seller-dashboard.html">View seller dashboard</a></div>
         </div>
       </section>
       <section class="feature-grid">
         <article><span>01</span>      <h3>Less searching</h3><p>One organized catalog replaces scattered social media posts.</p></article>
         <article><span>02</span>      <h3>Less waste</h3><p>Store analytics help avoid overstocking and missed demand.</p></article>
-        <article><span>03</span>      <h3>More trust</h3><p>Receipts, QR confirmation, and store profiles make transactions clearer.</p></article>
+        <article><span>03</span>      <h3>Store points</h3><p>Earn 1 point per ₱10 on pickup. Redeem points at the same store.</p></article>
       </section>
       <section class="section-head"><div><p class="kicker">Featured kits</p><h2>Built for beginners and collectors</h2></div><a class="ghost-btn" href="discover.html">See all</a></section>
       <section class="product-grid" id="featuredProducts">${DATA.products.slice(0, 3).map(productCard).join("") || `<div class="empty">No kits listed yet.</div>`}</section>
@@ -803,26 +833,43 @@
 
   async function renderReceipts() {
     if (!requirePageAccess(["buyer"])) return;
-    shell(`${titleBlock("Your purchases", "Reservations and digital receipts", "After the store completes your pickup, scan the QR on your receipt to claim points.")}<div id="buyerLoading" class="empty" role="status">Loading your purchases…</div>`);
+    const previousSearch = byId("receiptSearch")?.value || "";
+    const previousFilter = byId("receiptFilter")?.value || "all";
+    shell(`${titleBlock("Your purchases", "Reservations and digital receipts", "Earn 1 point per ₱10 automatically when the store confirms payment and pickup.")}<div id="buyerLoading" class="empty" role="status">Loading your purchases…</div>`);
     let summary;
     try { summary = await loadBuyerSummary(); }
     catch (error) { showBuyerLoadError(error, renderReceipts); return; }
+    const needsScan = summary.receipts.some(receipt => !receipt.claimed);
     byId("buyerLoading").outerHTML = `
+      <div class="receipt-balance"><p role="status">Total across separate store wallets <strong>${summary.balance.toLocaleString()} pts</strong></p>
+        <a class="ghost-btn" href="points.html">View store wallets</a></div>
       <section class="buyer-reservations" aria-labelledby="reservationsTitle"><h2 id="reservationsTitle">Your reservations</h2><div class="receipt-list">${summary.reservations.map((item) => `<article class="receipt-card reservation-card"><div><span class="pill">${escapeHtml(item.status)}</span><h3>${escapeHtml(item.name)}</h3><p>${escapeHtml(item.store)} · ${money(item.amount)} · ${item.quantity} item(s)</p><small>${escapeHtml(item.id)} · ${new Date(item.createdAt).toLocaleDateString()}</small></div>${item.status === "Reserved" ? `<button class="ghost-btn cancel-reservation" data-id="${escapeHtml(item.id)}" type="button">Cancel reservation</button>` : ""}</article>`).join("") || `<div class="empty">No reservations yet. <a href="discover.html">Discover kits</a></div>`}</div></section>
       <h2>Completed purchase receipts</h2>
-      <section class="toolbar receipt-toolbar"><input id="receiptSearch" aria-label="Search receipts" placeholder="Search receipt or store"><select id="receiptFilter" aria-label="Filter receipts"><option value="all">All receipts</option><option value="ready">Ready to scan</option><option value="claimed">Claimed</option></select><button class="ghost-btn" id="refreshReceipts" type="button">Refresh receipts</button></section>
+      <section class="toolbar receipt-toolbar"><input id="receiptSearch" aria-label="Search receipts" placeholder="Search receipt or store">
+        ${needsScan ? '<select id="receiptFilter" aria-label="Filter receipts"><option value="all">All receipts</option><option value="ready">Older receipts to scan</option><option value="claimed">Processed</option></select>' : ""}
+        <button class="ghost-btn" id="refreshReceipts" type="button">Refresh receipts</button></section>
       <section class="receipt-list" id="receipts"></section>`;
 
+    byId("receiptSearch").value = previousSearch;
+    if (needsScan) byId("receiptFilter").value = previousFilter;
     const draw = () => {
       const query = byId("receiptSearch").value.toLowerCase();
-      const filter = byId("receiptFilter").value;
+      const filter = byId("receiptFilter")?.value || "all";
       const items = getReceipts().filter((receipt) => {
         const status = receipt.claimed ? "claimed" : "ready";
         return `${receipt.id} ${receipt.store} ${receipt.items}`.toLowerCase().includes(query) && (filter === "all" || filter === status);
       });
       byId("receipts").innerHTML = items.map((receipt) => {
-        const isClaimed = receipt.claimed;
-        return `<article class="receipt-card"><div class="receipt-icon" aria-hidden="true">QR</div><div><span class="pill ${isClaimed ? "" : "green"}">${isClaimed ? "Claimed" : "Ready to scan"}</span><h3>${escapeHtml(receipt.id)}</h3><p>${escapeHtml(receipt.store)} · ${escapeHtml(receipt.items)}</p><small>${escapeHtml(receipt.date)} · ${money(receipt.amount)} · ${receipt.points} pts</small></div><button class="${isClaimed ? "ghost-btn" : "primary-btn"} view-receipt" type="button" data-id="${escapeHtml(receipt.id)}">${isClaimed ? "View receipt" : "View QR"}</button></article>`;
+        const credit = receipt.needsReview ? "Points need review" : receipt.points ? `+${receipt.points.toLocaleString()} pts credited` : "0 pts earned";
+        return `<article class="receipt-card">
+          <div class="receipt-icon" aria-hidden="true">${receipt.claimed ? "✓" : "QR"}</div>
+          <div><span class="pill green">${receipt.claimed ? credit : "Scan to claim points"}</span>
+            <h3>${escapeHtml(receipt.items)}</h3>
+            <p>${storeLabel(receipt)} · ${money(receipt.amount)}</p>
+            <small>${escapeHtml(receipt.date)} · ${escapeHtml(receipt.id)}</small>
+          </div>
+          <button class="primary-btn view-receipt" type="button" data-id="${escapeHtml(receipt.id)}">${receipt.claimed ? "View receipt" : "View QR"}</button>
+        </article>`;
       }).join("") || `<div class="empty">No receipts found.</div>`;
       document.querySelectorAll(".view-receipt").forEach((button) => button.addEventListener("click", () => showReceipt(button.dataset.id)));
     };
@@ -835,7 +882,7 @@
         catch (error) { if (error.code !== "ACCOUNT_CHANGED") openModal(`<h2>Unable to cancel</h2><p>${escapeHtml(error.message)}</p>`); }
       });
     }));
-    ["receiptSearch", "receiptFilter"].forEach((id) => byId(id).addEventListener("input", draw));
+    ["receiptSearch", "receiptFilter"].forEach((id) => byId(id)?.addEventListener("input", draw));
     byId("refreshReceipts").addEventListener("click", renderReceipts);
     draw();
   }
@@ -854,9 +901,9 @@
     const revision = openModal(`<div${receipt.claimed ? "" : ' class="qr-modal"'}>
       ${receipt.claimed ? "" : '<div id="receiptQr"><p role="status">Loading receipt QR…</p></div>'}
       <div class="receipt-details"><h2>${receipt.claimed ? "Purchase receipt" : "Receipt QR"}</h2>
-        <p>${escapeHtml(receipt.store)} · ${escapeHtml(receipt.items)}<br><b>${money(receipt.amount)}</b> · ${receipt.points} pts</p>
-        <small>${escapeHtml(receipt.id)}</small>
-        ${receipt.claimed ? "<p>Points already claimed.</p>" : `<div id="receiptQrActions" hidden><p>Scan this code with another device, or save it and upload it on this device.</p><div class="receipt-qr-actions"><a id="saveReceiptQr" class="primary-btn" download="${escapeHtml(receipt.id)}.png">Save QR image</a><a class="ghost-btn" href="scanqr.html">Open scanner</a></div></div>`}
+        <p>${storeLabel(receipt)} · ${escapeHtml(receipt.items)}<br><b>${money(receipt.amount)}</b> · ${receipt.points} pts</p>
+        <small>${escapeHtml(receipt.date)} · ${escapeHtml(receipt.id)}</small>
+        ${receipt.claimed ? `<p>${receipt.needsReview ? "These points need a receipt review. Contact an admin for help." : receipt.points ? "Points credited to this store’s wallet." : "Purchases below ₱10 earn 0 points."}</p><a class="primary-btn" href="points.html?store=${encodeURIComponent(receipt.storeId)}">View points</a>` : `<div id="receiptQrActions" hidden><p>This older receipt still needs a scan. Save the image and upload it in the scanner, or scan it from another device.</p><div class="receipt-qr-actions"><a id="saveReceiptQr" class="primary-btn" download="${escapeHtml(receipt.id)}.png">Save QR image</a><a class="ghost-btn" href="scanqr.html">Open scanner</a></div></div>`}
       </div></div>`);
     if (receipt.claimed) return;
     try {
@@ -879,7 +926,7 @@
   function renderScan() {
     if (!requirePageAccess(["buyer"])) return;
 
-    shell(`${titleBlock("QR scanner", "Scan your receipt to claim points", "Scan the QR from a completed pickup with your camera or upload the saved QR image.")}
+    shell(`${titleBlock("Older receipts", "Claim uncredited points", "Scan an older receipt or upload its saved QR image. New pickups earn points automatically.")}
       <section class="info-card dark scan-panel" aria-label="Receipt scanner">
         <div class="scan-actions"><button class="ghost-btn" id="cameraStart" type="button">Start camera</button><button class="ghost-btn" id="cameraStop" type="button" hidden>Stop camera</button></div>
         <div class="scanner" id="cameraPreview" hidden><video id="scanVideo" playsinline muted aria-label="Receipt QR camera preview"></video></div>
@@ -892,22 +939,12 @@
   }
 
   function bindReceiptScanner() {
-    const video = byId("scanVideo");
-    const preview = byId("cameraPreview");
     const status = byId("scanStatus");
     const start = byId("cameraStart");
-    const stop = byId("cameraStop");
     const fileInput = byId("scanFile");
     const claim = byId("scanBtn");
     const pointsLink = byId("scanPoints");
     const owner = currentAccount();
-    const { createQrReader, decodeImage } = window.GUNPLA_BUYER;
-    const readQr = createQrReader();
-    const wrongCode = "That code is not a Gunpla Hub receipt QR.";
-    let stream = null;
-    let frame = null;
-    let generation = 0;
-    let lastScan = 0;
     let scannedToken = "";
     const active = () => claim.isConnected && currentAccount()?.token === owner.token;
     const clearScan = () => {
@@ -915,114 +952,22 @@
       claim.disabled = true;
       pointsLink.hidden = true;
     };
-    const stopCamera = () => {
-      generation += 1;
-      if (frame !== null) cancelAnimationFrame(frame);
-      frame = null;
-      stream?.getTracks().forEach((track) => track.stop());
-      stream = null;
-      video.srcObject = null;
-      preview.hidden = true;
-      start.disabled = false;
-      stop.hidden = true;
-    };
-    const pauseCamera = () => {
-      if (stop.hidden) return;
-      stopCamera();
-      status.textContent = "Camera paused. Start it again or upload your QR image.";
-    };
-    const onVisibility = () => { if (document.hidden) pauseCamera(); };
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("pagehide", pauseCamera);
+    const scanner = window.GUNPLA_BUYER.bindQrScanner({
+      kind: "receipt", video: byId("scanVideo"), preview: byId("cameraPreview"), stop: byId("cameraStop"),
+      status, start, fileInput, active, clearScan,
+      found(value) {
+        if (!/^gh1\.[\w-]{43}\.[\w-]{43}$/.test(value)) return false;
+        scannedToken = value;
+        claim.disabled = false;
+        status.textContent = "Receipt QR read. Select Claim receipt points.";
+        claim.focus();
+        return true;
+      }
+    });
     stopScanner = () => {
-      stopCamera();
-      clearScan();
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("pagehide", pauseCamera);
+      scanner.destroy();
       stopScanner = () => {};
     };
-    const found = (value) => {
-      if (!/^gh1\.[\w-]{43}\.[\w-]{43}$/.test(value)) return false;
-      stopCamera();
-      scannedToken = value;
-      claim.disabled = false;
-      status.textContent = "Receipt QR read. Select Claim receipt points.";
-      claim.focus();
-      return true;
-    };
-    function scan(time) {
-      if (!stream) return;
-      if (video.readyState >= 2 && time - lastScan >= 180) {
-        if (!active()) { stopCamera(); return; }
-        lastScan = time;
-        try {
-          const value = readQr(video, video.videoWidth, video.videoHeight, 1000);
-          if (value) {
-            if (found(value)) return;
-            const hint = `${wrongCode} Keep your receipt QR in view.`;
-            if (status.textContent !== hint) status.textContent = hint;
-          }
-        } catch (error) {
-          stopCamera();
-          status.textContent = error.message;
-          return;
-        }
-      }
-      frame = requestAnimationFrame(scan);
-    }
-    start.addEventListener("click", async () => {
-      if (!active()) return;
-      if (!navigator.mediaDevices?.getUserMedia) {
-        status.textContent = window.isSecureContext ? "Camera access is unavailable. Upload a saved receipt QR image." : "Camera access requires HTTPS or localhost. Upload a saved receipt QR image.";
-        return;
-      }
-      if (typeof window.jsQR !== "function") {
-        status.textContent = "QR reader unavailable. Reload the page to try again.";
-        return;
-      }
-      clearScan();
-      const attempt = ++generation;
-      start.disabled = true;
-      stop.hidden = false;
-      status.textContent = "Waiting for camera permission…";
-      try {
-        const camera = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-        if (!active() || attempt !== generation) { camera.getTracks().forEach((track) => track.stop()); return; }
-        stream = camera;
-        camera.getVideoTracks()[0]?.addEventListener("ended", () => {
-          if (stream !== camera) return;
-          stopCamera();
-          status.textContent = "Camera disconnected. Start it again or upload your QR image.";
-        }, { once: true });
-        video.srcObject = camera;
-        preview.hidden = false;
-        await video.play();
-        if (!active() || attempt !== generation) return;
-        status.textContent = "Point the camera at your receipt QR code.";
-        lastScan = 0;
-        frame = requestAnimationFrame(scan);
-      } catch {
-        if (!active() || attempt !== generation) return;
-        stopCamera();
-        status.textContent = "Camera access failed. Allow camera access or upload your QR image.";
-      }
-    });
-    stop.addEventListener("click", () => { stopCamera(); status.textContent = "Camera stopped."; });
-    fileInput.addEventListener("change", async () => {
-      const file = fileInput.files[0];
-      if (!file || !active()) return;
-      fileInput.value = "";
-      stopCamera();
-      clearScan();
-      const attempt = generation;
-      status.textContent = "Reading QR image…";
-      try {
-        const value = await decodeImage(file, readQr);
-        if (active() && attempt === generation && !found(value)) status.textContent = wrongCode;
-      } catch (error) {
-        if (active() && attempt === generation) status.textContent = error.message;
-      }
-    });
     claim.addEventListener("click", async () => {
       if (!active() || claim.disabled || !scannedToken) return;
       claim.disabled = true;
@@ -1033,9 +978,9 @@
         const result = await buyerClient().claim(scannedToken);
         if (!active()) return;
         clearScan();
-        status.textContent = result.alreadyClaimed
-          ? `This receipt was already claimed. Your balance is ${result.balance} points.`
-          : `${result.transaction.points} points added. Your balance is ${result.balance} points.`;
+        const message = result.alreadyClaimed ? "This receipt was already claimed." : `${result.transaction.points} points added.`;
+        status.textContent = `${message} Your balance at ${result.receipt.store} is ${result.balance} points.`;
+        pointsLink.href = `points.html?store=${encodeURIComponent(result.receipt.storeId)}`;
         pointsLink.hidden = false;
       } catch (error) {
         if (active()) {
@@ -1052,37 +997,225 @@
     });
   }
 
+  function storeLabel(item) {
+    const suffix = item.storeId ? ` · #${item.storeId.slice(-6).toUpperCase()}` : " · Earlier program";
+    return escapeHtml(item.store + suffix);
+  }
+
+  function reviewNotice(summary) {
+    if (summary.legacyReviewBalance == null) return "";
+    return `<p class="wallet-review" role="status">Your previous balance (${summary.legacyReviewBalance.toLocaleString()} pts) needs a receipt review. Contact an admin for help. You can still use your new store points.</p>`;
+  }
+
   async function renderPoints() {
     if (!requirePageAccess(["buyer"])) return;
-    shell(`${titleBlock("Points wallet", "Track earned loyalty points", "Points are earned from completed purchase receipts and spent on store rewards.")}<div id="buyerLoading" class="empty" role="status">Loading your points…</div>`);
-    try { await loadBuyerSummary(); }
+    shell(`${titleBlock("Loyalty points", "Your store wallets", "Earn 1 point per ₱10 when the store confirms pickup. Spend points only at the store where you earned them.")}<div id="buyerLoading" class="empty" role="status">Loading your points…</div>`);
+    let summary;
+    try { summary = await loadBuyerSummary(); }
     catch (error) { showBuyerLoadError(error, renderPoints); return; }
-    const balance = pointsBalance();
-    const tx = getTransactions();
-    const activity = [...tx.map((item) => ({ ...item, label: `+${item.points} pts`, description: item.receiptId })), ...getRedemptions().map((item) => ({ ...item, label: `−${item.cost} pts`, description: item.title }))].sort((a, b) => new Date(b.date) - new Date(a.date));
-    byId("buyerLoading").outerHTML = `<section class="wallet"><div><p class="kicker">Current balance</p><h2>${balance.toLocaleString()} pts</h2><div class="track"><span style="width:${Math.min(100, balance / 10)}%"></span></div><p>${balance >= 1000 ? "Gold Builder" : balance >= 500 ? "Silver Builder" : "Starter Builder"}</p></div></section><section class="history-list" aria-label="Point activity">${activity.map((item) => `<article><b>${escapeHtml(item.label)}</b><span>${escapeHtml(item.store)}</span><small>${escapeHtml(item.description)} · ${new Date(item.date).toLocaleDateString()}</small></article>`).join("") || `<div class="empty">No point activity yet.</div>`}</section>`;
+    const selected = summary.wallets.find(wallet => wallet.storeId === params.get("store"));
+    const wallets = selected ? [selected] : summary.wallets;
+    const activity = [
+      ...getTransactions().map(item => ({ ...item, label: `+${item.points} pts`, description: item.receiptId })),
+      ...getRedemptions().map(item => ({ ...item, label: `−${item.cost} pts`, description: item.title }))
+    ].filter(item => !selected || item.storeId === selected.storeId).sort((a, b) => new Date(b.date) - new Date(a.date));
+    byId("buyerLoading").outerHTML = `
+      ${reviewNotice(summary)}
+      ${summary.legacyReviewBalance == null && summary.redemptions.some(item => !item.storeId) ? "<p>Redemptions from the earlier combined wallet count against your oldest earnings first.</p>" : ""}
+      ${selected ? '<a class="ghost-btn" href="points.html">All store wallets</a>' : ""}
+      <section class="store-wallets" aria-label="Store balances">
+        ${wallets.map(wallet => `<article class="wallet" data-store-id="${escapeHtml(wallet.storeId)}">
+          <h3>${storeLabel(wallet)}</h3>
+          <h2>${wallet.balance.toLocaleString()} pts</h2>
+          <div class="wallet-tier">
+            ${wallet.balance >= 1000 ? "Gold Builder" : wallet.balance >= 500 ? "Silver Builder" : "Starter Builder"}
+            <progress aria-label="Progress toward Gold Builder at this store" max="1000" value="${Math.min(1000, wallet.balance)}"></progress>
+          </div>
+          <p>${wallet.lifetimeEarned.toLocaleString()} earned · ${wallet.lifetimeSpent.toLocaleString()} spent</p>
+          <a class="primary-btn" href="rewards.html?store=${encodeURIComponent(wallet.storeId)}">View store rewards</a>
+        </article>`).join("") || `<article class="wallet"><h2>0 pts</h2><p>Your first completed pickup will start a store wallet.</p><a class="ghost-btn" href="discover.html">Discover kits</a></article>`}
+      </section>
+      <h2>Point activity</h2>
+      <section class="history-list" aria-label="Point activity">${activity.map(item => `
+        <article><b>${escapeHtml(item.label)}</b><span>${storeLabel(item)}</span>
+          <small>${escapeHtml(item.description)} · ${new Date(item.date).toLocaleDateString()}</small></article>`).join("") || '<div class="empty">No point activity yet.</div>'}</section>`;
+  }
+
+  function rewardCard(reward, balance) {
+    const needed = reward.cost - balance;
+    const soldOut = reward.stock === 0;
+    return `<article class="info-card">
+      <span class="pill yellow">${reward.cost} pts</span><h3>${escapeHtml(reward.title)}</h3>
+      <p>${escapeHtml(reward.description)}</p>
+      ${reward.stock == null ? "" : `<b class="reward-remaining">${soldOut ? "Sold out" : `${reward.stock.toLocaleString()} left`}</b>`}
+      <small>${soldOut ? "Check again after the store restocks." : needed > 0 ? `Earn ${needed.toLocaleString()} more points here` : `${(-needed).toLocaleString()} pts left after redemption`}</small>
+      <button class="primary-btn redeem-btn" type="button" data-id="${escapeHtml(reward.id)}"
+        data-store-id="${escapeHtml(reward.storeId)}" ${soldOut || needed > 0 ? "disabled" : ""}>Redeem</button>
+    </article>`;
+  }
+
+  function pickupRecord(item) {
+    const collected = item.status === "Collected";
+    const method = item.fulfillmentMethod === "qr" ? "QR scan" : item.fulfillmentMethod === "manual" ? "Manual code" : "";
+    return `<article data-pickup-id="${escapeHtml(item.id)}">
+      <b>${escapeHtml(item.title)}</b><span>${storeLabel(item)} · ${escapeHtml(item.status)}</span>
+      ${item.description ? `<span>${escapeHtml(item.description)}</span>` : ""}
+      <small>#${escapeHtml(item.id.slice(-8).toUpperCase())} · ${item.cost.toLocaleString()} pts · Redeemed ${new Date(item.date).toLocaleDateString()}</small>
+      ${collected ? `<small>Collected ${new Date(item.collectedAt).toLocaleString()} ${method ? "· " + method : ""}</small>`
+        : item.storeId ? `<button type="button" class="primary-btn show-pickup-qr" data-id="${escapeHtml(item.id)}">Show pickup QR</button>`
+        : `<small>Earlier reward · Contact the store with reference ${escapeHtml(item.code)} for manual review.</small>`}
+    </article>`;
+  }
+
+  function showPickupQr(item, balance) {
+    const client = buyerClient();
+    const owner = currentAccount();
+    const revision = openModal(`<section class="pickup-pass" aria-label="Reward pickup">
+      <h2>${balance == null ? "Reward pickup" : "Reward redeemed"}</h2>
+      <h3>${escapeHtml(item.title)}</h3><p>${storeLabel(item)}</p>
+      <small>Pickup #${escapeHtml(item.id.slice(-8).toUpperCase())}</small>
+      <img hidden id="pickupQrImage" alt="Single-use reward QR to show the issuing store">
+      <p id="pickupQrStatus" role="status">Preparing your QR…</p>
+      <span id="pickupCountdown"></span>
+      <button type="button" id="refreshPickupQr" class="ghost-btn" hidden>Refresh QR</button>
+      <details><summary>Use a manual code instead</summary><strong>${escapeHtml(item.code)}</strong>
+        <p>Keep this code private. The QR and manual code share one pickup.</p></details>
+      ${balance == null ? "" : `<p>Remaining store balance: ${balance.toLocaleString()} pts</p>`}
+    </section>`);
+    const image = byId("pickupQrImage");
+    const notice = byId("pickupQrStatus");
+    const countdown = byId("pickupCountdown");
+    const refresh = byId("refreshPickupQr");
+    const active = () => revision === modalRevision && image.isConnected && currentAccount()?.token === owner?.token;
+    let deadline = 0, checking = false;
+
+    function collected(record) {
+      const saved = getRedemptions().find(row => row.id === item.id);
+      if (saved) Object.assign(saved, record);
+      const row = Array.from(document.querySelectorAll("[data-pickup-id]")).find(el => el.dataset.pickupId === item.id);
+      if (row) row.outerHTML = pickupRecord({ ...item, ...record });
+      openModal(`<h2>Pickup confirmed</h2><p>${escapeHtml(item.title)} was collected at ${storeLabel(item)} on ${new Date(record.collectedAt).toLocaleString()}.</p>`);
+    }
+    async function checkStatus() {
+      if (!active() || document.hidden || checking) return;
+      checking = true;
+      try {
+        const status = await client.pickupStatus(item.id);
+        if (active() && status.status === "Collected") collected(status);
+      } catch (error) {
+        if (active() && [401, 403, 404].includes(error.status)) closeModal();
+      } finally { checking = false; }
+    }
+    function tick() {
+      if (!active()) { if (revision === modalRevision) closeModal(); return; }
+      if (!deadline) return;
+      const seconds = Math.ceil((deadline - Date.now()) / 1000);
+      if (seconds > 0) {
+        countdown.textContent = `QR expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+        return;
+      }
+      deadline = 0;
+      image.hidden = true;
+      image.removeAttribute("src");
+      countdown.textContent = "";
+      notice.textContent = "QR expired. Refresh it at no additional point cost.";
+      refresh.hidden = false;
+    }
+    async function load() {
+      refresh.hidden = true;
+      notice.textContent = "Preparing your QR…";
+      const started = Date.now();
+      try {
+        const qr = await client.rewardQr(item.id);
+        if (!active()) return;
+        image.src = qr.image;
+        image.hidden = false;
+        deadline = started + Date.parse(qr.expiresAt) - Date.parse(qr.serverTime);
+        notice.textContent = "Show this QR to the seller at pickup. It can be used once.";
+        tick();
+      } catch (error) {
+        if (!active()) return;
+        if (error.status === 409) {
+          byId("modalBody").querySelector("details").remove();
+          notice.textContent = error.message;
+          await checkStatus();
+          return;
+        }
+        if ([401, 403, 404].includes(error.status)) { closeModal(); return; }
+        notice.textContent = "QR unavailable. Retry or use your manual pickup code.";
+        refresh.hidden = false;
+      }
+    }
+    const timer = setInterval(tick, 1000);
+    const poll = setInterval(checkStatus, 4000);
+    const resume = () => { if (!document.hidden) { tick(); checkStatus(); } };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("pagehide", closeModal);
+    stopPickupQr = () => {
+      clearInterval(timer);
+      clearInterval(poll);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("pagehide", closeModal);
+      image.closest(".pickup-pass")?.remove();
+      stopPickupQr = () => {};
+    };
+    refresh.addEventListener("click", load);
+    load();
   }
 
   async function renderRewards() {
     if (!requirePageAccess(["buyer"])) return;
-    shell(`${titleBlock("Rewards", "Redeem points for store perks", "Your points balance and reward pickup records are saved to your account.")}<div id="buyerLoading" class="empty" role="status">Loading your rewards…</div>`);
-    let rewards;
-    try { const results = await Promise.all([loadBuyerSummary(), buyerClient().rewards()]); rewards = results[1].rewards; }
+    shell(`${titleBlock("Rewards", "Redeem points at your store", "Each store chooses its rewards. Points from different stores cannot be combined.")}<div id="buyerLoading" class="empty" role="status">Loading your rewards…</div>`);
+    let summary, catalog;
+    try { [summary, catalog] = await Promise.all([loadBuyerSummary(), buyerClient().rewards()]); }
     catch (error) { showBuyerLoadError(error, renderRewards); return; }
-    byId("buyerLoading").outerHTML = `<p class="buyer-balance">Available balance: <b>${pointsBalance().toLocaleString()} pts</b></p><section class="reward-grid">${rewards.map((reward) => `<article class="info-card"><span class="pill yellow">${reward.cost} pts</span><h3>${escapeHtml(reward.title)}</h3><p>${escapeHtml(reward.description)}</p><small>${escapeHtml(reward.store)}</small><button class="primary-btn redeem-btn" type="button" data-id="${escapeHtml(reward.id)}" ${pointsBalance() < reward.cost ? "disabled" : ""}>Redeem</button></article>`).join("") || `<div class="empty">No rewards are available.</div>`}</section><h2>Your reward pickup records</h2><section class="history-list">${getRedemptions().map((item) => `<article><b>${escapeHtml(item.title)}</b><span>${escapeHtml(item.store)} · ${escapeHtml(item.status)}</span><small>Pickup code: <strong>${escapeHtml(item.code)}</strong> · ${item.cost} pts · ${new Date(item.date).toLocaleDateString()}</small></article>`).join("") || `<div class="empty">No rewards redeemed yet.</div>`}</section>`;
-    document.querySelectorAll(".redeem-btn").forEach((button) => button.addEventListener("click", () => {
-      const reward = rewards.find((item) => item.id === button.dataset.id);
-      openModal(`<h2>Redeem ${escapeHtml(reward.title)}?</h2><p>This uses ${reward.cost} points from your balance.</p><button class="primary-btn" id="confirmRedeem" type="button">Confirm redemption</button>`);
+    const stores = new Map(summary.wallets.map(wallet => [wallet.storeId, { ...wallet, offers: [] }]));
+    for (const reward of catalog.rewards) {
+      const { store, storeId } = reward;
+      if (!stores.has(storeId)) stores.set(storeId, { store, storeId, balance: 0, offers: [] });
+      stores.get(storeId).offers.push(reward);
+    }
+    const selected = stores.get(params.get("store"));
+    const visible = selected ? [selected] : [...stores.values()];
+    byId("buyerLoading").outerHTML = `
+      ${reviewNotice(summary)}
+      <a class="ghost-btn" href="${selected ? "rewards.html" : "points.html"}">${selected ? "All store rewards" : "View store wallets"}</a>
+      <button class="ghost-btn" type="button" id="refreshRewards">Refresh rewards</button>
+      ${visible.map(wallet => `<section class="store-rewards">
+        <h2>${storeLabel(wallet)}</h2>
+        <p class="buyer-balance">Available here <b>${wallet.balance.toLocaleString()} pts</b></p>
+        ${wallet.offers.length ? `<div class="reward-grid">${wallet.offers.map(item => rewardCard(item, wallet.balance)).join("")}</div>` : "<p>This store has no active rewards yet. Your points are saved.</p>"}
+      </section>`).join("") || '<div class="empty">No stores are offering rewards yet.</div>'}
+      <h2>Your reward pickup records</h2>
+      <section class="history-list">${getRedemptions().map(pickupRecord).join("") || '<div class="empty">No rewards redeemed yet.</div>'}</section>`;
+    document.querySelectorAll(".show-pickup-qr").forEach(button => button.addEventListener("click", () => {
+      const item = getRedemptions().find(row => row.id === button.dataset.id);
+      if (item) showPickupQr(item);
+    }));
+    byId("refreshRewards").addEventListener("click", renderRewards);
+    document.querySelectorAll(".redeem-btn").forEach(button => button.addEventListener("click", () => {
+      const wallet = stores.get(button.dataset.storeId);
+      const reward = wallet.offers.find(item => item.id === button.dataset.id);
+      openModal(`<h2>Redeem ${escapeHtml(reward.title)}?</h2><p>Spend ${reward.cost} points at ${storeLabel(reward)}. You'll have ${(wallet.balance - reward.cost).toLocaleString()} points left at this store.</p><button class="primary-btn" id="confirmRedeem" type="button">Confirm redemption</button>`);
       const requestId = window.GUNPLA_BUYER.requestId();
       byId("confirmRedeem").addEventListener("click", async (event) => {
         const confirm = event.target;
         confirm.disabled = true;
         try {
-          const result = await buyerClient().redeem(reward.id, requestId);
+          const result = await buyerClient().redeem(reward.storeId, reward.id, requestId, reward.revision);
           await renderRewards();
-          openModal(`<h2>Reward redeemed</h2><p>Present pickup code <b>${escapeHtml(result.redemption.code)}</b> at ${escapeHtml(result.redemption.store)}.</p>`);
+          if (result.redemption.collectedAt) {
+            openModal("<h2>Reward already collected</h2><p>This pickup code has already been used.</p>");
+            return;
+          }
+          showPickupQr(result.redemption, result.balance);
         } catch (error) {
           if (error.code !== "ACCOUNT_CHANGED") {
+            if ([404, 409].includes(error.status)) {
+              openModal(`<h2>Reward unavailable</h2><p>${escapeHtml(error.message)}</p><button class="primary-btn" id="reloadRewards">Refresh rewards</button>`);
+              byId("reloadRewards").addEventListener("click", renderRewards);
+              return;
+            }
             let notice = byId("redeemError");
             if (!notice) { notice = document.createElement("p"); notice.id = "redeemError"; notice.setAttribute("role", "alert"); confirm.before(notice); }
             notice.textContent = error.message;
@@ -1226,6 +1359,7 @@
           <a class="primary-btn" href="${sellerProducts}">Add & edit products</a>
           <a class="ghost-btn" href="#sellerPredictions">View predictions</a>
           <a class="primary-btn" href="#sellerSales">Record completed sale</a>
+          <a class="ghost-btn" href="#sellerRewards">Store rewards</a>
         </div>
       </section>
 
@@ -1289,6 +1423,14 @@
       <section class="seller-sales-panel" id="sellerSales" aria-labelledby="sellerSalesTitle"></section>
 
       <section class="seller-predictions" id="sellerPredictions" aria-labelledby="sellerPredictionsTitle"></section>
+
+      <section class="seller-sales-panel" id="sellerRewards" aria-labelledby="sellerRewardsTitle">
+        <h2 id="sellerRewardsTitle">Store rewards</h2>
+        <p>Buyer wallet label: <strong>${storeLabel({ storeId: storeOwner.id, store: storeOwner.storeName || `${storeOwner.username}'s store` })}</strong></p>
+        <p>Set your own point costs and choose how to track stock. Pausing or archiving a reward keeps existing pickup codes valid.</p>
+        <div id="sellerRewardPickup"></div>
+        <div id="sellerRewardEditor"></div>
+      </section>
 
       <section class="seller-offer-panel" id="sellerOffers">
         <div class="seller-panel-head">
@@ -1446,7 +1588,7 @@
                 <div>
                   <span class="pill green">Stable</span>
                   <b>No urgent product request</b>
-                  <small>Keep monitoring QR receipts and reservations.</small>
+                  <small>Keep monitoring completed purchases and reservations.</small>
                 </div>
               `
             }
@@ -1458,13 +1600,13 @@
     document.querySelectorAll(".seller-reservation-action").forEach((button) => button.addEventListener("click", () => {
       const complete = button.dataset.status === "Completed";
       const reservation = reservations.find((item) => item.id === button.dataset.id);
-      openModal(`<h2>${complete ? "Complete pickup?" : "Cancel reservation?"}</h2><p>${escapeHtml(reservation.name)} · ${money(reservation.amount)}</p><p>${complete ? "Confirm the buyer has collected and paid for this purchase. This creates their receipt and records the sale." : "The reserved unit will be returned to available stock."}</p><button class="primary-btn" id="confirmReservationUpdate" type="button">${complete ? "Confirm completed purchase" : "Confirm cancellation"}</button>`);
+      openModal(`<h2>${complete ? "Complete pickup?" : "Cancel reservation?"}</h2><p>${escapeHtml(reservation.name)} · ${money(reservation.amount)}</p><p>${complete ? "Confirm the buyer has paid and collected this purchase. This records the sale, issues the receipt, and credits loyalty points automatically." : "The reserved unit will be returned to available stock."}</p><button class="primary-btn" id="confirmReservationUpdate" type="button">${complete ? "Confirm completed purchase" : "Confirm cancellation"}</button>`);
       byId("confirmReservationUpdate").addEventListener("click", async (event) => {
         const confirm = event.target;
         confirm.disabled = true;
         try {
           await buyerClient().updateReservation(reservation.id, button.dataset.status);
-          await renderSeller(complete ? "Pickup completed. The buyer can now scan the QR on their receipt to claim points." : "Reservation cancelled. Stock has been restored.");
+          await renderSeller(complete ? "Pickup completed. Receipt issued and loyalty points processed." : "Reservation cancelled. Stock has been restored.");
         } catch (error) {
           if (error.code !== "ACCOUNT_CHANGED") {
             let notice = byId("reservationUpdateError");
@@ -1476,6 +1618,8 @@
       });
     }));
 
+    const rewardEditor = window.GUNPLA_SELLER_REWARDS.mount({ container: byId("sellerRewardEditor"), pickup: byId("sellerRewardPickup"), client: buyerClient(), escapeHtml });
+    stopScanner = () => { rewardEditor.destroy(); stopScanner = () => {}; };
     window.GUNPLA_SALES.mount({ container: byId("sellerSales"), products: liveProductsList, receipts: recordedSales, api: API, token: sellerAccount.token,
       onSaved: (sale) => renderSeller(`Sale ${sale.id} recorded. Sales analytics and inventory have been refreshed.`) });
 
@@ -1578,7 +1722,8 @@
     }
     bindStockForms();
 
-    const applyStock = (snapshot) => {
+    const applyStock = (snapshot, rewardVersions) => {
+      rewardEditor.sync(snapshot, rewardVersions);
       const previous = new Map(liveProductsList.map((product) => [String(product._id), product]));
       const previousIds = [...previous.keys()].sort().join(",");
       const nextIds = snapshot.map((product) => String(product._id)).sort().join(",");
@@ -1613,7 +1758,7 @@
     };
     window.GUNPLA_STOCK_MONITOR.summary(byId("sellerStockSnapshot"), products);
     activeStockMonitor = window.GUNPLA_STOCK_MONITOR.create({
-      url: API + "/admin/stock", token: sellerAccount.token,
+      url: API + "/admin/stock?rewards=1", token: sellerAccount.token,
       canUpdate: () => !document.querySelector('.seller-stock-form[data-dirty="true"], .seller-stock-form[data-saving="true"]')
         && byId("sellerSaleForm")?.dataset.saving !== "true" && !document.querySelector('.seller-offer-sale:disabled[data-request-id]') && !byId("modal").classList.contains("show"),
       onData: applyStock,
