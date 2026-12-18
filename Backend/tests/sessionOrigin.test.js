@@ -31,7 +31,14 @@ async function checkApi(page, expected, override, script = source) {
   assert.deepEqual(requests, [`${expected}/auth/session`]);
 }
 
-test('deployed pages use their own origin regardless of route or port', async () => {
+test('Gunpla Hub production domains use Render unless explicitly overridden', async () => {
+  const api = 'https://capstone-project-35cd.onrender.com/api';
+  await checkApi('https://www.gunplahub.live/login.html', api);
+  await checkApi('https://gunplahub.live/', api);
+  await checkApi('https://www.gunplahub.live/', 'https://other.example/api', 'https://other.example/api');
+});
+
+test('other deployed pages use their own origin regardless of route or port', async () => {
   await checkApi('https://staging.example/store/index.html', 'https://staging.example/api');
   await checkApi('https://shop.example:8443/rewards.html', 'https://shop.example:8443/api');
   await checkApi('http://preview.example:5500/', 'http://preview.example:5500/api');

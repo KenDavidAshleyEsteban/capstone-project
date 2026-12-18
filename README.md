@@ -22,7 +22,7 @@ For actual email delivery, set `EMAIL_MODE=resend`, `RESEND_API_KEY`, and `EMAIL
 
 Verification links expire after 24 hours. Login and registration offer **Resend verification email** for pending accounts, expired links, and delivery failures. Successful sends have a 60-second resend cooldown. A rejected provider response returns HTTP 503 and leaves the account recoverable immediately through resend. Old verification links issued before the hashed-token upgrade must be replaced through resend. Existing unverified admin accounts also need email verification; seeding preserves existing credentials.
 
-By default the browser uses `/api` on the page's own origin, including its port. Staging and production can serve the same files without changing a hostname in source. Local file previews and loopback Live Server ports 5500/5501 use `http://localhost:5000/api`.
+The static Vercel sites at `https://www.gunplahub.live` and `https://gunplahub.live` use `https://capstone-project-35cd.onrender.com/api`. Other deployments, including Vercel previews, default to `/api` on their own origin. Local file previews and loopback Live Server ports 5500/5501 use `http://localhost:5000/api`.
 
 For separate hosts, set the optional public `GUNPLA_API_URL` in the Express environment to the full API base, including its path, for example `https://api.example.com/api`. Restart the server. Production requires HTTPS. A separately hosted static frontend can set `window.GUNPLA_API_URL` before loading `js/session.js`. That browser setting takes precedence. Keep secrets out of both values. The email verification settings `BACKEND_URL` and `FRONTEND_URL` are independent.
 

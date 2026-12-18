@@ -7,12 +7,13 @@
   const sellerHome = "seller-dashboard.html";
   const sellerUrl = new URL(sellerHome, frontend);
   const sellerDocument = location.pathname === sellerUrl.pathname;
-  // Only local file previews and VS Code Live Server need a separate development API.
+  // The public domains serve static files on Vercel. Render hosts their API.
+  const production = ["https://www.gunplahub.live", "https://gunplahub.live"].includes(location.origin);
   const liveServer = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
     && ["5500", "5501"].includes(location.port);
   const defaultApi = location.protocol === "file:" || liveServer
     ? "http://localhost:5000/api"
-    : `${location.origin}/api`;
+    : production ? "https://capstone-project-35cd.onrender.com/api" : `${location.origin}/api`;
   const configuredApi = typeof window.GUNPLA_API_URL === "string" ? window.GUNPLA_API_URL.trim() : "";
   const api = (configuredApi || defaultApi).replace(/\/+$/, "");
   const root = document.documentElement;
