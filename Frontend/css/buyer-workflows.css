@@ -1,23 +1,58 @@
-.wallet-review {
-  padding: 16px;
-  margin-bottom: 18px;
-  border-left: 3px solid var(--yellow);
+.buyer-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-5);
+  margin: var(--space-2) 0 var(--space-8);
+}
+
+.buyer-heading .page-head { margin: 0; }
+.buyer-links {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+  padding: var(--space-1);
   background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-inner);
+  box-shadow: var(--shadow);
+}
+
+.buyer-links a {
+  display: flex;
+  flex: 1 1 auto;
+  white-space: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--control-size);
+  padding-inline: var(--space-4);
+  border-radius: var(--radius-control);
+  color: var(--body);
+  font-size: var(--type-sm);
+  font-weight: 650;
+}
+
+.buyer-links a:hover { background: var(--subtle); }
+.buyer-links a.active { color: var(--primary-hover); background: var(--primary-soft); }
+@media (max-width: 1080px) {
+  .buyer-heading { flex-direction: column; align-items: flex-start; margin-bottom: var(--space-6); }
+}
+@media (max-width: 480px) {
+  .buyer-links { width: 100%; }
+  .buyer-links a { flex-basis: 0; gap: 5px; padding-inline: var(--space-1); font-size: .8125rem; }
+}
+@media (max-width: 359px) {
+  .buyer-links .icon { display: none; }
+}
+
+.wallet-review {
+  padding: var(--space-4);
+  margin-bottom: var(--space-4);
+  border-left: 4px solid var(--warning);
+  background: var(--warning-soft);
+  color: var(--warning);
   line-height: 1.5;
-}
-
-.buyer-reservations {
-  margin-bottom: 34px;
-}
-
-.buyer-reservations h2,
-.buyer-balance,
-.reward-grid + h2 {
-  margin-bottom: 18px;
-}
-
-.reservation-card {
-  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .receipt-card > div,
@@ -35,7 +70,7 @@
 
 .receipt-qr {
   padding: 12px;
-  border-radius: 12px;
+  border-radius: var(--radius-inner);
   background: white;
   aspect-ratio: 1;
 }
@@ -49,7 +84,7 @@
 .receipt-details small {
   display: block;
   margin-bottom: 14px;
-  color: #ced7e3;
+  color: var(--body);
 }
 
 .receipt-qr-actions {
@@ -67,7 +102,7 @@
 .verification-recovery {
   padding: 18px;
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: var(--radius-card);
 }
 
 .verification-recovery > p {
@@ -85,13 +120,8 @@
   white-space: normal;
 }
 
-[hidden] {
-  display: none !important;
-}
-
 @media (max-width: 600px) {
-  .qr-modal,
-  .reservation-card {
+  .qr-modal {
     grid-template-columns: minmax(0, 1fr);
   }
 

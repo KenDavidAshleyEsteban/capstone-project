@@ -15,6 +15,7 @@ async function createAdmin() {
     throw new Error('Set MONGODB_URI, ADMIN_EMAIL, and an ADMIN_PASSWORD of at least 12 characters and at most 72 UTF-8 bytes in Backend/.env.');
   }
   await mongoose.connect(MONGODB_URI);
+  await User.init();
   const existing = await User.findOne({ role: 'admin' });
   if (existing) {
     console.log('An admin account already exists. Its credentials were not changed.');

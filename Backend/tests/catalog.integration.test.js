@@ -29,8 +29,8 @@ test('catalog API persists products and photos and enforces store ownership', { 
   const password = await bcrypt.hash('Catalog-test-password!', 4);
   const [admin, seller, other, buyer] = await Promise.all([
     User.create({ username: 'Admin', email: 'admin@test.invalid', password, role: 'admin', isVerified: true }),
-    User.create({ username: 'Owner', email: 'owner@test.invalid', password, role: 'seller', storeName: 'Build Station' }),
-    User.create({ username: 'Other', email: 'other@test.invalid', password, role: 'seller', storeName: 'Other Store' }),
+    User.create({ username: 'Owner', email: 'owner@test.invalid', password, role: 'seller', isVerified: true, storeName: 'Build Station' }),
+    User.create({ username: 'Other', email: 'other@test.invalid', password, role: 'seller', isVerified: true, storeName: 'Other Store' }),
     User.create({ username: 'Buyer', email: 'buyer@test.invalid', password, role: 'buyer' })
   ]);
   server = require('../app').listen(0, '127.0.0.1');
@@ -50,6 +50,8 @@ test('catalog API persists products and photos and enforces store ownership', { 
   assert.equal((await api('/admin/dashboard')).status, 401);
   assert.equal((await api('/products', buyer, 'POST', kit)).status, 403);
   assert.equal((await api('/products', seller, 'POST', { ...kit, storeId: String(other._id) })).status, 400);
+  assert.equal((await api('/products', admin, 'POST', kit)).status, 400);
+  assert.equal((await api('/products', admin, 'POST', { ...kit, storeId: String(admin._id) })).status, 400);
   const created = await api('/products', seller, 'POST', kit);
   assert.equal(created.status, 201);
   assert.equal(created.data.storeId, String(seller._id));
@@ -81,7 +83,9 @@ test('catalog API persists products and photos and enforces store ownership', { 
   assert.equal(overview.stats.inventoryValue, 3703.68);
   assert.equal(overview.stats.lowStock, 1);
   assert.equal((await api('/products/TEST-HG-1', seller, 'PUT', { stock: 0, status: 'Pre-order' })).data.status, 'Pre-order');
-  assert.equal((await api(`/products/${created.data._id}`, admin, 'PUT', { storeId: String(other._id) })).status, 200);
+  const transferred = await api(`/products/${created.data._id}`, admin, 'PUT', { storeId: String(other._id).toUpperCase() });
+  assert.equal(transferred.status, 200);
+  assert.equal(transferred.data.storeId, String(other._id));
   assert.equal((await api('/admin/dashboard', seller)).data.products.length, 0);
   assert.equal((await api('/admin/dashboard', other)).data.products.length, 1);
   const login = await api('/auth/login', null, 'POST', { email: admin.email, password: 'Catalog-test-password!' });

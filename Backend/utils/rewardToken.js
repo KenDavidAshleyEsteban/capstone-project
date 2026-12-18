@@ -16,13 +16,14 @@ function rewardToken(id, expiresAt) {
   return `${payload}.${signature(payload)}`;
 }
 
-function rewardIdFromToken(token) {
+function readRewardToken(token, now) {
   const match = typeof token === 'string' && /^(ghr1\.([\w-]{1,80})\.(\d{13}))\.([\w-]{43})$/.exec(token);
   if (!match || !timingSafeEqual(Buffer.from(match[4]), Buffer.from(signature(match[1])))) {
     throw fail(400, 'Scan a valid Gunpla Hub reward QR code.');
   }
-  if (Number(match[3]) <= Date.now()) throw fail(410, 'This QR has expired. Ask the buyer to refresh it and scan again.');
-  return match[2];
+  const expiresAt = new Date(Number(match[3]));
+  if (expiresAt <= now) throw fail(410, 'This QR has expired. Ask the buyer to refresh it only if the pickup deadline has not passed.');
+  return { id: match[2], expiresAt };
 }
 
-module.exports = { lifetimeMs, rewardToken, rewardIdFromToken };
+module.exports = { lifetimeMs, rewardToken, readRewardToken };

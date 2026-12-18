@@ -84,25 +84,56 @@
     });
   }
 
-  function chart(forecast) {
+  const pesos = new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" });
+  const dateFormat = new Intl.DateTimeFormat("en-PH", { dateStyle: "medium", timeZone: "UTC" });
+  const dateLabel = day => `<time datetime="${day}">${dateFormat.format(new Date(day))}</time>`;
+
+  function chart(forecast, demo, expanded) {
     const { series, dailyRevenue, horizon } = forecast;
     const maximum = Math.max(1, dailyRevenue, ...series.map((point) => point.revenue));
     const x = (index) => 30 + index / (6 + horizon) * 700;
     const y = (amount) => 170 - amount / maximum * 140;
     const actual = series.map((point, index) => `${x(index)},${y(point.revenue)}`).join(" ");
     const predicted = `${x(6)},${y(series[6].revenue)} ${x(7)},${y(dailyRevenue)} ${x(6 + horizon)},${y(dailyRevenue)}`;
-    return `<div class="prediction-chart">
-      <div class="prediction-chart-key"><span>Daily revenue</span><span class="prediction-actual-key">Recorded</span><span class="prediction-estimate-key">Predicted</span></div>
-      <svg viewBox="0 0 760 200" role="img" aria-label="Last seven days of daily revenue and the predicted daily average of ${escape(money(dailyRevenue))} for the next ${horizon} days">
-        <path class="prediction-grid-line" d="M30 30H730M30 100H730M30 170H730" />
-        <line class="prediction-divider" x1="${x(6)}" y1="20" x2="${x(6)}" y2="175" />
-        <polyline class="prediction-actual-line" points="${actual}" />
-        <polyline class="prediction-estimate-line" points="${predicted}" />
-        <text x="30" y="195">${escape(series[0].date)}</text>
-        <text x="${x(6)}" y="15" text-anchor="middle">Today</text>
-        <text x="730" y="195" text-anchor="end">${escape(forecast.endDate)}</text>
-      </svg>
-    </div>`;
+    // Keep labels in HTML so resizing the plot never shrinks the text.
+    return `<figure class="prediction-chart">
+      <figcaption class="prediction-chart-key"><strong>Daily revenue</strong>
+        <span class="prediction-actual-key">${demo ? "Demo sales" : "Recorded sales"}</span>
+        <span class="prediction-estimate-key">Predicted · ${pesos.format(dailyRevenue)} per day</span>
+      </figcaption>
+      <div class="prediction-plot">
+        <span style="left:${x(6) / 760 * 100}%">Today</span>
+        <svg viewBox="0 0 760 200" preserveAspectRatio="none" aria-hidden="true">
+          <path class="prediction-grid-line" d="M30 30H730M30 100H730M30 170H730" />
+          <line class="prediction-divider" x1="${x(6)}" y1="0" x2="${x(6)}" y2="175" />
+          <polyline class="prediction-actual-line" points="${actual}" />
+          <polyline class="prediction-estimate-line" points="${predicted}" />
+        </svg>
+      </div>
+      <div class="prediction-dates">${dateLabel(series[0].date)}${dateLabel(forecast.endDate)}</div>
+      <details class="prediction-daily" ${expanded ? "open" : ""}>
+        <summary>${demo ? "Demo" : "Recorded"} daily totals · last 7 days</summary>
+        <dl>${series.map(point => `<div><dt>${dateLabel(point.date)}</dt><dd>${pesos.format(point.revenue)}</dd></div>`).join("")}</dl>
+      </details>
+    </figure>`;
+  }
+
+  function stockPlan(forecast, demo) {
+    const columns = ["In stock", "Expected units", "Stock lasts", "Suggested reorder"];
+    const rows = forecast.rows.map(row => {
+      const coverage = !row.hasItemHistory ? "No item history" : row.daysCover === null ? "No recent demand"
+        : row.daysCover === 0 ? "Out of stock" : row.daysCover < 1 ? "Less than 1 day" : `${Math.floor(row.daysCover)} days`;
+      const values = [row.stock, row.hasItemHistory ? row.expectedUnits : "—", coverage, row.hasItemHistory ? `${row.reorder} units` : "—"];
+      return `<tr role="row">
+        <th scope="row" role="rowheader">${escape(row.name)}${row.atRisk ? '<span class="pill red">Restock soon</span>' : ""}</th>
+        ${values.map((value, i) => `<td role="cell"><span aria-hidden="true">${columns[i]}</span>${value}</td>`).join("")}
+      </tr>`;
+    });
+    return `<table class="prediction-table" role="table">
+      <caption>${demo ? "Demo stock plan" : "Stock plan"} for the next ${forecast.horizon} days. Unit estimates are rounded up.</caption>
+      <thead role="rowgroup"><tr role="row"><th scope="col">Product</th>${columns.map(name => `<th scope="col">${name}</th>`).join("")}</tr></thead>
+      <tbody role="rowgroup">${rows.join("") || '<tr role="row"><td role="cell" colspan="5">Add catalog products to see a stock plan.</td></tr>'}</tbody>
+    </table>`;
   }
 
   function mount({ container, products, receipts, storeId, now = new Date() }) {
@@ -139,12 +170,10 @@
           <article><span>Stockout risk</span><b>${forecast.hasItemHistory ? forecast.atRisk : "—"}</b><small>${forecast.hasItemHistory ? "Kits below predicted demand" : "Itemized kit sales needed"}</small></article>
           <article><span>Weekly sales change</span><b>${forecast.trend === null ? "—" : `${forecast.trend >= 0 ? "+" : ""}${Math.round(forecast.trend)}%`}</b><small>${forecast.trend === null ? "Two weeks of comparable history needed" : "Last 7 days vs previous 7 days"}</small></article>
         </div>
-        ${chart(forecast)}
-        <div class="prediction-table-wrap"><table class="prediction-table"><caption>Stock plan for the next ${forecast.horizon} days. Unit estimates are rounded up.</caption><thead><tr><th scope="col">Product</th><th scope="col">In stock</th><th scope="col">Expected units</th><th scope="col">Stock lasts</th><th scope="col">Suggested reorder</th></tr></thead><tbody>
-          ${forecast.rows.map((row) => `<tr><th scope="row">${escape(row.name)}${row.atRisk ? '<span class="pill red">Restock soon</span>' : ""}</th><td>${row.stock}</td><td>${row.hasItemHistory ? row.expectedUnits : "—"}</td><td>${!row.hasItemHistory ? "No item history" : row.daysCover === null ? "No recent demand" : row.daysCover === 0 ? "Out of stock" : row.daysCover < 1 ? "Less than 1 day" : `${Math.floor(row.daysCover)} days`}</td><td>${row.hasItemHistory ? `${row.reorder} units` : "—"}</td></tr>`).join("") || '<tr><td colspan="5">Add catalog products to see a stock plan.</td></tr>'}
-        </tbody></table></div>
-        <p class="prediction-method">Method: the last 7 calendar days' average daily sales × the selected period, including days with no sales. Stock coverage uses exact product quantities from itemized receipts. Estimates assume the recent pace continues; they do not account for seasonality or demand hidden by stockouts.</p>
-        <p class="prediction-history">${escape(history)}${forecast.observedDays < 14 ? " · Limited history; estimates may change quickly." : ""}</p>`;
+        ${chart(forecast, demo, results.querySelector(".prediction-daily")?.open)}
+        ${stockPlan(forecast, demo)}
+        <p class="prediction-method">Estimates use average daily sales over the last 7 days, including days without sales. Stock coverage uses itemized quantities. Seasonal changes and demand during stockouts can affect accuracy.</p>
+        <p class="prediction-history">${escape(history)}${forecast.observedDays < 14 ? " · Limited history. Estimates may change quickly." : ""}</p>`;
     };
     source.addEventListener("change", draw);
     horizon.addEventListener("change", draw);

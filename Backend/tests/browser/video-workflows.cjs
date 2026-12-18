@@ -203,8 +203,11 @@ async function main() {
   assert.equal((await fetch(`${origin}/api/build-videos/${video._id}/content`)).status, 404);
   console.log(`Guide upload persisted a real ${bytes}-byte WebM awaiting review`);
 
-  await click('#guideMyUploads .video-preview-btn');
+  await evaluate(`document.querySelector('#guideMyUploads .video-preview-btn').focus()`);
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   await until(`Boolean(document.querySelector('#guideMyUploads video'))`, 'owner preview player');
+  await until(`document.activeElement === document.querySelector('#guideMyUploads video')`, 'keyboard focus moves to the owner preview controls');
   await playTwice('#guideMyUploads video', 'Owner preview');
   await click('#guideMyUploads .guide-video-card h3');
   assert.equal(await evaluate('Boolean(document.querySelector("#guideMyUploads video")?.ended)'), true);

@@ -54,7 +54,11 @@ async function migrateWallet(buyerId, session) {
     group.ids.push(claim._id);
     remaining -= used;
   }
-  await legacyWallets().updateOne({ _id: old._id }, { $set: { migratedAt: new Date() } }, { session });
+  // Pooled pickups retain their original records without a storeId. Preserve
+  // the actual split so their debits cannot be reused to refund a store pickup.
+  const spentByStore = [...groups.values()].filter(group => group.spent > 0)
+    .map(({ storeId, spent }) => ({ storeId, spent }));
+  await legacyWallets().updateOne({ _id: old._id }, { $set: { migratedAt: new Date(), spentByStore } }, { session });
   for (const group of groups.values()) {
     await addPoints(group, session, group.spent);
     await PointClaim.updateMany({ _id: { $in: group.ids }, buyerId }, { $set: { storeId: group.storeId } }, { session });

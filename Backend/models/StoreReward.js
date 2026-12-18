@@ -1,7 +1,8 @@
 const mongoose = require('mongoose');
+const { canonical } = require('../utils/sellerIds');
 
 const rewardSchema = new mongoose.Schema({
-  storeId: { type: String, required: true },
+  storeId: { type: String, set: canonical, required: true },
   id: { type: String, required: true },
   title: { type: String, required: true, trim: true, maxlength: 100 },
   description: { type: String, required: true, trim: true, maxlength: 500 },

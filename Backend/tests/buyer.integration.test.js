@@ -341,7 +341,9 @@ test('buyer reservations and loyalty stay with their authenticated account', { s
     const pendingKit = await Product.create({ id: 'PENDING-HG', name: 'HG Pending Kit', grade: 'HG', skill: 'Beginner', price: 100, stock: 1,
       status: 'Low Stock', image: 'images/product-placeholder.svg', storeId: String(unverified._id) });
     assert.equal((await api('/buyer/reservations', buyer, 'POST', reserve({ productId: pendingKit.id }))).status, 409);
-    assert.equal((await api('/products/stock')).data.products.find((row) => row.id === pendingKit.id).stock, 1);
+    assert.equal((await Product.findById(pendingKit._id)).stock, 1);
+    assert.ok(!(await api('/products/stock')).data.products.some(row => row.id === pendingKit.id));
+    assert.ok(!(await api('/products')).data.some(row => row.id === pendingKit.id));
     assert.ok(!(await api('/buyer/summary', buyer)).data.reservations.some((row) => row.productId === pendingKit.id));
   });
 });

@@ -53,6 +53,7 @@ router.post('/', async (req, res, next) => {
       }
       let product;
       if (data.type === 'product') {
+        if (owner.role !== 'seller' || !owner.isVerified) throw Object.assign(new Error('Only verified sellers can record product sales.'), { status: 403 });
         const identity = mongoose.isObjectIdOrHexString(data.productId) ? { $or: [{ _id: data.productId }, { id: data.productId }] } : { id: data.productId };
         product = await Product.findOne({ ...identity, storeId }).session(transaction);
         if (!product) throw Object.assign(new Error('Product not found in your store.'), { status: 404 });
@@ -86,7 +87,7 @@ router.post('/', async (req, res, next) => {
       return res.status(409).json({ message: 'This sale request was already used. Check sale history before recording another sale.' });
     }
     if (error.code === 20 || /Transaction numbers are only allowed/.test(error.message)) return res.status(503).json({ message: 'Stock-deducting sales need MongoDB Atlas or a replica set. You can record the sale with stock unchanged and update inventory separately.' });
-    if ([404, 409].includes(error.status)) return res.status(error.status).json({ message: error.message });
+    if ([403, 404, 409].includes(error.status)) return res.status(error.status).json({ message: error.message });
     next(error);
   } finally { if (session) await session.endSession(); }
 });

@@ -121,6 +121,25 @@ async function main() {
     await waitFor(`location.pathname + location.search === ${JSON.stringify('/' + page)} && document.readyState === 'complete' && Boolean(document.querySelector('#app > *'))`, page);
   };
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  // Hold a real successful response until the UI can be inspected, then lose
+  // only the response. The server has already committed the original write.
+  const interruptWrite = (path, method = 'POST') => evaluate(`(() => {
+    const original = window.fetch;
+    window.lostResponse = null;
+    window.fetch = async (url, options) => {
+      if (options?.method !== ${JSON.stringify(method)} || !String(url).endsWith(${JSON.stringify(path)})) return original(url, options);
+      window.fetch = original;
+      const response = await original(url, options);
+      if (!response.ok) return response;
+      await new Promise(resolve => { window.lostResponse = resolve; });
+      throw new TypeError('Test connection interrupted');
+    };
+  })()`);
+  const loseResponse = async busy => {
+    await waitFor(`typeof window.lostResponse === 'function'`, 'successful response held');
+    assert.equal(await evaluate(busy), true, 'pending state before response');
+    await evaluate('window.lostResponse()');
+  };
   const sellerDashboard = `location.pathname === '/seller-dashboard.html' && !location.search && !location.hash && Boolean(document.querySelector('#sellerStock'))`;
   const login = async account => {
     await navigate('login.html');
@@ -144,17 +163,118 @@ async function main() {
   await call('Network.setBlockedURLs', { urls: ['*://*.tile.openstreetmap.org/*'] });
   await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
 
+  const setMotion = value => call('Emulation.setEmulatedMedia', { features: [
+    { name: 'prefers-reduced-motion', value }, { name: 'forced-colors', value: 'none' }
+  ] });
+  await setMotion('reduce');
+  await navigate('index.html');
+  assert.equal(await evaluate(`(() => {
+    const wordmark = document.querySelector('.brand b');
+    const bolt = getComputedStyle(wordmark, '::before');
+    const animations = wordmark.getAnimations({ subtree: true });
+    return bolt.content !== 'none' && bolt.backgroundImage !== 'none' && Number(bolt.opacity) > 0 &&
+      animations.length === 1 && animations[0].animationName === 'brand-glow' &&
+      getComputedStyle(wordmark.querySelector('.brand-sparks')).display === 'none';
+  })()`), true);
+  await setMotion('no-preference');
+  // Sample two cycles without pausing the test suite for the quiet interval.
+  assert.deepEqual(await evaluate(`(() => {
+    const strike = document.querySelector('.brand-strike');
+    const pulse = strike.getAnimations()[0];
+    const { duration, iterations } = pulse.effect.getTiming();
+    const automatic = pulse.playState === 'running' && iterations === Infinity &&
+      strike.querySelector('path').getAnimations().some(a => a.animationName === 'brand-arc');
+    pulse.pause();
+    const visibility = [600, duration / 2, duration + 600].map(time => {
+      pulse.currentTime = time;
+      return Number(getComputedStyle(strike).opacity) > 0;
+    });
+    return [automatic, duration, visibility, getComputedStyle(strike).pointerEvents,
+      document.querySelectorAll('.brand-strike').length, document.querySelectorAll('.brand-replay, .brand-group').length];
+  })()`), [true, 12000, [true, false, true], 'none', 1, 0]);
+  await call('Emulation.setEmulatedMedia', { features: [] });
+  results.push({ check: 'Logo lightning repeats automatically with a quiet interval and a stationary glow for reduced motion', passed: true });
+  assert.equal(await evaluate(`Boolean(document.querySelector('.feature-grid [href="login.html?register=seller"]')) &&
+    !document.querySelector('#buyerOverview, .feature-grid [href="seller-dashboard.html"]')`), true);
+  await click('.feature-grid [href="login.html?register=seller"]');
+  await waitFor(`document.querySelector('#registerRole')?.value === 'seller' && document.querySelector('#registerStoreName')?.required`, 'guest seller signup');
+  await navigate('beginner-guide.html');
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.guide-scale-column strong span')].map(el => el.innerText)`), ['1/144', '1/100', '1/60']);
+  await click('.guide-grade-choice[data-grade="MG"]');
+  await click('#guideGradeDetail a');
+  await waitFor(`document.querySelector('#grade')?.value === 'MG' && document.querySelectorAll('.view-kit').length === 2`, 'selected grade in guest discovery');
+  assert.equal(await evaluate(`!document.querySelector('.reserve-btn, #moderationLinks')`), true);
+  await evaluate(`document.querySelector('#sort').value = 'low'; document.querySelector('#sort').dispatchEvent(new Event('input', { bubbles: true }));`);
+  assert.equal(await evaluate(`document.querySelector('.product-title').textContent`), 'Browser HG Kit');
+  await waitFor(`!document.querySelector('#publicStockRefresh').disabled`, 'initial stock check');
+  assert.equal((await api('/products/BROWSER-HG', seller.token, 'PUT', { description: 'New panel details' })).status, 200);
+  await evaluate(`document.querySelector('.view-kit').focus(); document.querySelector('#publicStockRefresh').click()`);
+  await waitFor(`!document.querySelector('#publicStockRefresh').disabled && window.GUNPLA_DATA.products.find(p => p.id === 'BROWSER-HG').description === 'New panel details'`, 'updated details on the same SKU');
+  assert.equal(await evaluate(`document.activeElement.matches('.view-kit')`), true);
+  await click('.view-kit');
+  assert.equal(await evaluate(`document.querySelector('.kit-preview .product-description').textContent`), 'New panel details');
+  assert.equal(await evaluate(`document.querySelector('.kit-sku').textContent`), 'BROWSER-HG');
+  results.push({ check: 'A detail-only seller edit refreshes the same product and preserves the focused catalog action', passed: true });
+  await click('.kit-preview a[href^="login.html?kit="]');
+  await waitFor(`location.pathname === '/login.html' && document.querySelector('#loginEmail')`, 'guest kit sign-in');
+  await evaluate(`document.querySelector('#loginEmail').value=${JSON.stringify(buyerA.email)}; document.querySelector('#loginPassword').value=${JSON.stringify(password)}; document.querySelector('#loginForm').requestSubmit();`);
+  await waitFor(`document.querySelector('#modalBody a[href^="discover.html?kit="]')`, 'buyer return to selected kit');
+  await click('#modalBody a');
+  await waitFor(`document.querySelector('.kit-preview .reserve-btn')?.dataset.id === 'BROWSER-HG'`, 'same kit, awaiting buyer action');
+  assert.equal((await api('/buyer/summary', buyerA.token)).data.reservations.length, 0);
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', windowsVirtualKeyCode: 27 });
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', windowsVirtualKeyCode: 27 });
+  await waitFor(`document.querySelector('#modal')?.open === false`, 'Escape closes kit preview');
+  results.push({ check: 'Guest grade selection, seller signup and sign-in return to a kit without automatic reservation', passed: true });
+  await call('Page.navigate', { url: base + '/admin-dashboard.html' });
+  await waitFor(`location.pathname === '/index.html' && document.querySelector('#buyerOverview .buyer-overview-grid')`, 'buyer returns to personal hub');
+  assert.equal(await evaluate(`!document.querySelector('#moderationLinks, #databaseMonitor, .seller-command')`), true);
+  results.push({ check: 'Buyer hub opens instead of admin tools when a buyer enters the admin URL', passed: true });
+  await logout();
+
   await login(buyerA);
   assert.equal(await evaluate('window.GUNPLA_SESSION.api'), `${base}/api`, 'the deployed page uses its own API without an injected override');
   await navigate('discover.html');
   await waitFor(`Boolean(document.querySelector('.reserve-btn[data-id="BROWSER-MG"]'))`, 'live catalog');
+  await interruptWrite('/buyer/reservations');
   await click('.reserve-btn[data-id="BROWSER-MG"]');
-  await waitFor(`document.querySelector('#modalBody')?.textContent.toLowerCase().includes('reservation')`, 'reservation confirmation');
+  await loseResponse(`Boolean(document.querySelector('.reserve-btn[data-id="BROWSER-MG"][aria-busy="true"]:disabled'))`);
+  await waitFor(`document.querySelector('#modalBody [data-feedback="warning"]')?.textContent.includes('Check your reservations')`, 'unconfirmed hold offers reservation history');
+  const originalHold = (await api('/buyer/summary', buyerA.token)).data.reservations[0];
+  await navigate('discover.html');
+  await waitFor(`document.querySelector('.reserve-btn[data-id="BROWSER-MG"]')?.textContent.includes('Retry same reservation')`, 'same hold after reload');
+  await click('.reserve-btn[data-id="BROWSER-MG"]');
+  await waitFor(`document.querySelector('#modalBody h2')?.textContent.includes('Reservation confirmed')`, 'reservation confirmation');
+  assert.equal(await evaluate(`document.querySelector('#modalBody .transaction-summary').textContent.includes('${originalHold.id.slice(-8).toUpperCase()}')`), true);
   let summary = (await api('/buyer/summary', buyerA.token)).data;
   assert.equal(summary.reservations.length, 1);
+  assert.equal(summary.reservations[0].id, originalHold.id);
+  assert.equal((await mongoose.model('Product').findOne({ id: 'BROWSER-MG' })).stock, 2);
+  results.push({ check: 'Retry after a lost reservation response and reload returns the original hold and deducts stock once', passed: true });
   assert.equal(summary.receipts.length, 0);
   assert.equal(summary.balance, 0);
   results.push({ check: 'Browser reservation holds stock without creating receipt or points', passed: true });
+  await click('#modalClose');
+  await click('.reserve-btn[data-id="BROWSER-HG"]');
+  await waitFor(`document.querySelector('.modal.show .transaction-summary')?.textContent.includes('Browser HG Kit')`, 'normal reservation summary');
+  await navigate('receipts.html');
+  const extraHold = (await api('/buyer/summary', buyerA.token)).data.reservations.find(item => item.productId === 'BROWSER-HG');
+  const cancelButton = `.cancel-reservation[data-id="${extraHold.id}"]`;
+  await waitFor(`Boolean(document.querySelector('${cancelButton}'))`, 'cancel action');
+  await click(cancelButton);
+  await click('#keepReservation');
+  assert.equal((await mongoose.model('Reservation').findOne({ id: extraHold.id })).status, 'Reserved');
+  await click(cancelButton);
+  await interruptWrite('/buyer/reservations/' + extraHold.id, 'PATCH');
+  await click('#confirmCancelReservation');
+  await loseResponse(`document.querySelector('#reservationUpdateError').dataset.feedback === 'pending' && document.querySelector('#confirmCancelReservation').disabled`);
+  await waitFor(`document.querySelector('#receiptResult[data-feedback="success"]')?.textContent.includes('Browser HG Kit') && !document.querySelector('${cancelButton}') && document.querySelector('#activeHoldCount')?.textContent === '1'`, 'server confirms cancelled hold');
+  assert.equal((await mongoose.model('Product').findOne({ id: 'BROWSER-HG' })).stock, 3);
+  results.push({ check: 'Buyer can keep a hold or see a verified cancellation after a lost response and one stock return', passed: true });
+  await navigate('index.html');
+  await waitFor(`document.querySelector('#buyerOverview .next-pickup')?.textContent.includes('Browser MG Kit')`, 'next buyer pickup');
+  assert.equal(await evaluate(`document.querySelector('#buyerOverview .next-pickup').getAttribute('href')`), 'receipts.html');
+  results.push({ check: 'Buyer hub shows the next pickup and links to reservations', passed: true });
   await logout();
   await navigate('index.html?history=back');
   await navigate('discover.html?history=forward');
@@ -182,9 +302,27 @@ async function main() {
   assert.equal(await evaluate(`sessionStorage.getItem('sellerRouteRendered')`), null);
   await evaluate(`sessionStorage.removeItem('watchSellerRoutes')`);
   results.push({ check: 'Seller URLs and browser history are intercepted before customer UI mounts', passed: true });
+  await click('#refreshPickups');
+  await waitFor(`document.querySelector('#pickupQueueStatus')?.textContent.includes('updated')`, 'refresh seller pickups');
+  assert.equal(await evaluate(`document.querySelector('#pickupQueue').textContent.includes('Browser MG Kit')`), true);
+  await click('[data-restock]');
+  assert.equal(await evaluate(`document.activeElement.name === 'stock' && Boolean(document.activeElement.closest('.seller-stock-form'))`), true);
+  results.push({ check: 'Seller can refresh pickups and jump to the stock editor from restock priorities', passed: true });
+  await call('Emulation.setDeviceMetricsOverride', { width: 320, height: 844, deviceScaleFactor: 1, mobile: true });
+  await evaluate(`document.querySelector('#predictionSource').value = 'demo';
+    document.querySelector('#predictionHorizon').value = '30';
+    document.querySelector('#predictionHorizon').dispatchEvent(new Event('change'));`);
+  await click('.prediction-daily summary');
+  assert.equal(await evaluate(`document.querySelectorAll('.prediction-daily dd').length`), 7);
+  assert.equal(await evaluate(`document.querySelector('.prediction-table caption').innerText.includes('Demo stock plan for the next 30 days') &&
+    document.querySelector('.prediction-table').getBoundingClientRect().right <= innerWidth &&
+    document.documentElement.scrollWidth <= innerWidth + 1`), true);
+  await call('Emulation.clearDeviceMetricsOverride');
+  results.push({ check: 'The 30-day seller demo exposes daily totals and a labeled stock plan at 320px', passed: true });
 
   await click('#navLinks a[href$="?view=products"]');
   await waitFor(`location.search === '?view=products' && document.querySelector('#addProductBtn')?.disabled === false`, 'seller catalog inside dashboard');
+  assert.equal(await evaluate(`Boolean(document.querySelector('#databaseMonitor'))`), false);
   assert.equal(await evaluate(`[...document.querySelectorAll('.sidebar a')].every(link => link.pathname === '/seller-dashboard.html')`), true);
   await click('#addProductBtn');
   await evaluate(`
@@ -193,12 +331,41 @@ async function main() {
     document.querySelector('#productGrade').value = 'HG';
     document.querySelector('#productPrice').value = 450;
     document.querySelector('#productStock').value = 2;
+    document.querySelector('#productStatus').value = 'Restock Soon';
     document.querySelector('#productForm').requestSubmit();
   `);
   await waitFor(`document.querySelector('#toast')?.textContent.includes('added successfully')`, 'seller product saved');
+  await click('#addProductBtn');
+  await interruptWrite('/products');
+  await evaluate(`
+    document.querySelector('#productName').value = 'Lost response kit';
+    document.querySelector('#productGrade').value = 'HG';
+    document.querySelector('#productPrice').value = 100;
+    document.querySelector('#productStock').value = 8;
+    document.querySelector('#productForm').requestSubmit();
+  `);
+  await loseResponse(`document.querySelector('#saveProduct').disabled && document.querySelector('#productStock').disabled`);
+  await waitFor(`document.querySelector('#formError')?.dataset.feedback === 'warning' && document.querySelector('#saveProduct')?.textContent === 'Check save'`, 'read-only product recovery');
+  const generatedSku = await evaluate(`document.querySelector('#productSku').value`);
+  assert.match(generatedSku, /^GH-[A-F0-9]{8}$/);
+  await click('#saveProduct');
+  await waitFor(`document.querySelector('#toast')?.textContent.includes('Listing confirmed') && document.querySelector('#toast').textContent.includes('${generatedSku}')`, 'product save verified');
+  assert.equal(await mongoose.model('Product').countDocuments({ name: 'Lost response kit' }), 1);
+  results.push({ check: 'Checking an interrupted catalog save recovers the generated SKU without duplicating the listing', passed: true });
   await click('.brand');
   await waitFor(`Boolean(document.querySelector('.seller-reservation-action[data-status="Completed"]'))`, 'seller pickup queue');
   results.push({ check: 'Seller manages products inside the dashboard and the logo returns to its overview', passed: true });
+  const stockEditor = '.seller-stock-form[data-id="SELLER-DASHBOARD-TEST"]';
+  await evaluate(`(() => {
+    const form = document.querySelector('${stockEditor}');
+    form.elements.stock.value = 7;
+    form.elements.stock.dispatchEvent(new Event('input', { bubbles: true }));
+    form.requestSubmit();
+  })()`);
+  await waitFor(`document.querySelector('${stockEditor}')?.dataset.currentStock === '7'`, 'quantity changed in seller quick editor');
+  assert.equal(await evaluate(`document.querySelector('#sellerStockFeedback[data-feedback="success"]').textContent.includes('2 → 7')`), true);
+  assert.equal(await evaluate(`document.querySelector('${stockEditor} .seller-product-status').textContent`), 'Restock Soon');
+  results.push({ check: 'Seller quantity edits keep manual availability until the seller explicitly changes it', passed: true });
   const rewardStatus = text => waitFor(`document.querySelector('#sellerRewardStatus')?.textContent.includes(${JSON.stringify(text)})`, text);
   const panelCard = '.seller-reward-card[data-id="reward-panel"]';
   await waitFor(`Boolean(document.querySelector('${panelCard} .reward-toggle'))`, 'seller reward choices');
@@ -246,9 +413,13 @@ async function main() {
   await click('#cancelStoreReward');
   results.push({ check: 'Seller creates, pauses, reprices, restocks and resumes a limited reward across reloads', passed: true });
   await click('.seller-reservation-action[data-status="Completed"]');
+  assert.equal(await evaluate(`document.querySelector('#modalBody .transaction-summary').textContent.includes('Browser Buyer A')`), true);
+  await interruptWrite('/buyer/reservations/' + originalHold.id, 'PATCH');
   await click('#confirmReservationUpdate');
+  await loseResponse(`document.querySelector('#pickupQueue').inert && document.querySelector('#confirmReservationUpdate').disabled`);
   await waitFor(`!document.querySelector('#confirmReservationUpdate') && !document.querySelector('.seller-reservation-action[data-status="Completed"]')`, 'seller completion');
   await waitFor(`document.querySelector('${panelCard}')?.dataset.enabled === 'true'`, 'saved seller reward selection');
+  assert.equal(await evaluate(`document.querySelector('#sellerSavedNotice[data-feedback="success"]').textContent.includes('Pickup completed')`), true);
   summary = (await api('/buyer/summary', buyerA.token)).data;
   assert.equal(summary.receipts.length, 1);
   assert.equal(summary.receipts[0].points, 400);
@@ -258,6 +429,46 @@ async function main() {
   assert.equal(summary.receipts[0].claimed, true);
   assert.equal(summary.transactions.length, 1);
   results.push({ check: 'Confirmed pickup immediately credits 400 points before the buyer signs in again', passed: true });
+  const saleProduct = await mongoose.model('Product').findOne({ id: generatedSku });
+  await evaluate(`(() => {
+    const product = document.querySelector('#saleProduct');
+    product.value = '${saleProduct._id}';
+    product.dispatchEvent(new Event('change'));
+    const quantity = document.querySelector('#saleQuantity');
+    quantity.value = 9;
+    quantity.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  assert.equal(await evaluate(`document.querySelector('#sellerSaleForm button[type=submit]').disabled && document.querySelector('#saleStockHint').dataset.feedback === 'warning'`), true);
+  await interruptWrite('/sales');
+  await evaluate(`(() => {
+    const quantity = document.querySelector('#saleQuantity');
+    quantity.value = 8;
+    quantity.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#sellerSaleForm').requestSubmit();
+    document.querySelector('#sellerSaleForm').requestSubmit();
+  })()`);
+  await loseResponse(`document.querySelector('#sellerSaleStatus').dataset.feedback === 'pending' && document.querySelector('#saleQuantity').disabled`);
+  await waitFor(`document.querySelector('#sellerSaleStatus')?.dataset.feedback === 'warning' && document.querySelector('#sellerSaleForm button:enabled')?.textContent === 'Retry same sale'`, 'sale retry after lost response');
+  await evaluate(`(() => {
+    const original = window.fetch;
+    window.fetch = (url, options) => {
+      if (!String(url).endsWith('/admin/dashboard')) return original(url, options);
+      window.fetch = original;
+      return Promise.reject(new TypeError('Dashboard refresh unavailable'));
+    };
+  })()`);
+  await click('#sellerSaleForm button[type=submit]');
+  await waitFor(`document.querySelector('#sellerSavedNotice[data-feedback="success"]')?.textContent.includes('800.00') && document.querySelector('#retryDashboard')`, 'sale receipt survives dashboard failure');
+  await setMotion('no-preference');
+  await click('#retryDashboard');
+  await waitFor(`document.querySelector('#sellerSavedNotice')?.textContent.includes('800.00') && document.querySelector('#sellerSaleForm')`, 'confirmed sale amount after retry');
+  assert.equal(await evaluate(`document.querySelector('.brand-strike').getAnimations()[0].effect.getTiming().delay`),
+    12000, 'A sale refresh waits a full cycle before the next strike');
+  await call('Emulation.setEmulatedMedia', { features: [] });
+  results.push({ check: 'A failed dashboard refresh keeps the confirmed sale amount visible and only retries loading', passed: true });
+  assert.equal(await mongoose.model('Sale').countDocuments({ 'lineItems.productId': generatedSku }), 1);
+  assert.equal((await mongoose.model('Product').findById(saleProduct._id)).stock, 0);
+  results.push({ check: 'Sale preview blocks overdraw and an interrupted sale of the last units retries once with the same receipt', passed: true });
   await logout();
   await navigate('discover.html');
   assert.equal(await evaluate(`Boolean(document.querySelector('.brand[href="index.html"]'))`), true);
@@ -310,6 +521,10 @@ async function main() {
   assert.equal(await evaluate(`document.querySelector('#scanBtn').disabled`), true);
   await click('#scanBtn');
   assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 400);
+  await evaluate('navigator.mediaDevices.getUserMedia = undefined');
+  await click('#cameraStart');
+  await waitFor(`document.querySelector('#scanStatus')?.textContent.includes('Upload a saved QR image from Receipts')`, 'camera API missing');
+  assert.equal(await evaluate(`document.querySelector('#cameraPreview').hidden && !document.querySelector('#scanFile').disabled`), true);
   const document = await call('DOM.getDocument');
   const input = await call('DOM.querySelector', { nodeId: document.root.nodeId, selector: '#scanFile' });
   await call('DOM.setFileInputFiles', { nodeId: input.nodeId, files: [unrelatedFile] });
@@ -320,14 +535,14 @@ async function main() {
   assert.equal((await api('/buyer/summary', buyerA.token)).data.balance, 400);
   await click('#scanBtn');
   await waitFor(`document.querySelector('#scanStatus')?.innerText.includes('10 points added')`, 'older QR claim');
-  results.push({ check: 'An older receipt QR adds 10 points to the existing balance', passed: true });
+  results.push({ check: 'Without a camera API, an uploaded older receipt QR adds 10 points to the existing balance', passed: true });
 
   await evaluate(`navigator.mediaDevices.getUserMedia = async () => {
     throw new DOMException('Camera permission denied for this test', 'NotAllowedError');
   }; true`);
   await click('#cameraStart');
-  await waitFor(`document.querySelector('#scanStatus')?.textContent.includes('Camera access failed')`, 'permission failure guidance');
-  assert.equal(await evaluate(`document.querySelector('#cameraStart').disabled || document.querySelector('#scanFile').disabled`), false);
+  await waitFor(`document.querySelector('#scanStatus')?.textContent.includes('site or device settings')`, 'permission failure guidance');
+  assert.equal(await evaluate(`document.querySelector('#cameraStart').hidden || document.querySelector('#cameraStart').disabled || document.querySelector('#scanFile').disabled`), false);
   const simulateCamera = source => evaluate(`navigator.mediaDevices.getUserMedia = async () => {
     const image = new Image();
     image.src = ${JSON.stringify(source)};
@@ -383,6 +598,7 @@ async function main() {
   assert.equal(await evaluate(`document.body.innerText.includes('Earn 250 more points here')`), true);
   await navigate('rewards.html');
   await waitFor(`Boolean(document.querySelector('.redeem-btn[data-id="reward-panel"]:not(:disabled)'))`, 'available reward');
+  assert.equal(await evaluate(`new Set([...document.querySelectorAll('.redeem-btn[data-id="reward-panel"]')].map(el => el.getAttribute('aria-label'))).size`), 2, 'reward actions announce the issuing store');
   assert.equal(await evaluate(`document.querySelector('.redeem-btn[data-id="reward-panel"]:disabled').dataset.storeId`), secondPickup.data.storeId);
   assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth + 1`), false, 'multiple store rewards fit at 320px');
   await call('Emulation.clearDeviceMetricsOverride');
@@ -398,6 +614,22 @@ async function main() {
 
   await click('#modalClose');
   const redeemLimited = `.redeem-btn[data-id="${limited.id}"][data-store-id="${pickup.data.storeId}"]`;
+  await click(`${redeemLimited}:enabled`);
+  assert.ok(await evaluate(`document.querySelector('#modalBody').innerText.includes('within 7 days')`));
+  await click('#confirmRedeem');
+  await waitFor(`document.querySelector('#pickupQrImage')?.naturalWidth > 0`, 'waiting reward QR');
+  const abandoned = (await api('/buyer/summary', buyerA.token)).data.redemptions.find(row => row.rewardId === limited.id);
+  assert.equal(await evaluate(`document.querySelector('.pickup-pass time').dateTime`), abandoned.collectBy);
+  // Move just this pickup's deadline in the disposable database while the buyer has its QR open.
+  await mongoose.model('RewardRedemption').updateOne({ id: abandoned.id }, { collectBy: new Date(Date.now() - 1000) });
+  await waitFor(`!document.querySelector('#pickupQrImage') && document.querySelector('.history-list')?.textContent.includes('points returned to your wallet')`, 'automatic pickup refund');
+  assert.equal(await evaluate(`Boolean(document.querySelector('[data-pickup-id="${abandoned.id}"] .show-pickup-qr'))`), false);
+  assert.deepEqual((await api('/buyer/summary', buyerA.token)).data.wallets, afterRedemption.wallets);
+  await navigate('points.html');
+  await waitFor(`document.querySelector('.history-list')?.textContent.includes('Pickup refund')`, 'refund activity');
+  await navigate('rewards.html');
+  await waitFor(`Boolean(document.querySelector('${redeemLimited}:enabled'))`, 'returned final unit available');
+  results.push({ check: 'Buyer sees the seven-day deadline, automatic refund and stock return after pickup expiry', passed: true });
   await click(`${redeemLimited}:enabled`);
   assert.equal(await evaluate(`document.querySelector('#modalBody').innerText.includes('60 points')`), true);
   await click('#confirmRedeem');
@@ -460,13 +692,41 @@ async function main() {
   assert.deepEqual((await api('/buyer/summary', buyerA.token)).data.wallets, afterLimited.wallets);
   results.push({ check: 'Seller confirms a QR pickup once and a repeat upload cannot issue another reward or spend points', passed: true });
 
-  const pickupCode = afterLimited.redemptions.find(row => row.rewardId === limited.id).code;
+  await evaluate(`document.querySelector('#rewardPickupCode').value = '${abandoned.code}'; document.querySelector('#rewardPickupForm').requestSubmit();`);
+  await waitFor(`document.querySelector('#rewardPickupResult').textContent.includes('points refunded')`, 'seller sees expired reward');
+  assert.equal(await evaluate(`Boolean(document.querySelector('#confirmRewardPickup'))`), false);
+  results.push({ check: 'Seller sees the refund and cannot confirm an expired manual pickup code', passed: true });
+  await evaluate(`navigator.mediaDevices.getUserMedia = async () => {
+    throw new DOMException('Camera busy for this test', 'NotReadableError');
+  }; true`);
+  await click('#rewardCameraStart');
+  await waitFor(`document.querySelector('#rewardScanStatus')?.textContent.includes('Close other apps') &&
+    document.querySelector('#rewardScanStatus').textContent.includes('manual pickup code')`, 'camera busy guidance');
+  assert.equal(await evaluate(`document.querySelector('#rewardCameraPreview').hidden && !document.querySelector('#rewardPickupCode').disabled`), true);
+  const pickupCode = afterLimited.redemptions.find(row => row.rewardId === limited.id && row.status === 'Ready for pickup').code;
   const submitPickup = () => evaluate(`document.querySelector('#rewardPickupCode').value = '${pickupCode}'; document.querySelector('#rewardPickupForm').requestSubmit();`);
   await submitPickup();
   await waitFor(`Boolean(document.querySelector('#confirmRewardPickup'))`, 'verified reward pickup');
   assert.equal(await evaluate(`document.querySelector('#rewardPickupResult').textContent.includes('Limited decal sheet')`), true);
+  results.push({ check: 'A busy camera leaves manual pickup verification available to the seller', passed: true });
+  await interruptWrite('/buyer/store/redemptions/verify');
   await click('#confirmRewardPickup');
-  await waitFor(`document.querySelector('#rewardPickupResult').textContent.includes('Pickup confirmed')`, 'pickup confirmation');
+  await loseResponse(`document.querySelector('#rewardPickupCode').disabled && Boolean(document.querySelector('#rewardPickupResult [data-feedback="pending"]'))`);
+  await waitFor(`Boolean(document.querySelector('#checkRewardPickup')) && !document.querySelector('#confirmRewardPickup')`, 'status check on interrupted pickup');
+  await evaluate(`(() => {
+    const original = window.fetch;
+    window.fetch = (url, options) => {
+      if (String(url).endsWith('/buyer/store/redemptions/verify')) {
+        window.verificationOnly = JSON.parse(options.body).confirm === false;
+        window.fetch = original;
+      }
+      return original(url, options);
+    };
+  })()`);
+  await click('#checkRewardPickup');
+  await waitFor(`document.querySelector('#rewardPickupResult').textContent.includes('already collected')`, 'lost pickup confirmation verified');
+  assert.equal(await evaluate('window.verificationOnly'), true);
+  results.push({ check: 'An interrupted reward confirmation only checks the code and never repeats the handoff', passed: true });
   await submitPickup();
   await waitFor(`document.querySelector('#rewardPickupResult').textContent.includes('already collected')`, 'used code');
   assert.equal(await evaluate(`Boolean(document.querySelector('#confirmRewardPickup'))`), false);
@@ -526,6 +786,80 @@ async function main() {
   assert.equal(await evaluate(`document.querySelectorAll('.show-pickup-qr').length`), 0);
   assert.equal(await evaluate(`document.querySelector('.history-list').textContent.includes('Manual code')`), true);
   results.push({ check: 'An open QR closes after manual fulfillment and buyer history reflects the handoff', passed: true });
+
+  // Give duplicate attempts enough points and stock to succeed if recovery fails.
+  const recoveryOffer = { title: 'Recovery decal', description: 'One decal', cost: 5, stock: 10, enabled: true };
+  const created = await api('/buyer/store/rewards', secondSeller.token, 'POST', recoveryOffer);
+  assert.equal(created.status, 201);
+  const recoveryId = created.data.rewards.find(item => item.title === recoveryOffer.title).id;
+  const recoveryButton = `.redeem-btn[data-id="${recoveryId}"]:enabled`;
+  const recoveryStore = secondPickup.data.storeId;
+  const walletBalance = snapshot => snapshot.wallets.find(w => w.storeId === recoveryStore).balance;
+  const pickupRequests = [];
+  const recordRequest = req => {
+    if (req.url === '/api/buyer/redemptions' || req.url.startsWith('/api/buyer/redemptions/by-request/')) {
+      pickupRequests.push(`${req.method} ${req.url}`);
+    }
+  };
+  server.prependListener('request', recordRequest);
+  await navigate(`rewards.html?store=${recoveryStore}`);
+  for (const mode of ['same dialog', 'closed dialog', 'page reload', 'before send']) {
+    await waitFor(`Boolean(document.querySelector('${recoveryButton}'))`, 'available recovery reward');
+    const before = (await api('/buyer/summary', buyerA.token)).data;
+    const beforeSend = mode === 'before send';
+    pickupRequests.length = 0;
+    // Drop only the first response after the real API commits, or interrupt before sending.
+    await evaluate(`(() => {
+      const original = window.fetch;
+      window.fetch = async (url, options) => {
+        if (options?.method !== 'POST' || !String(url).endsWith('/buyer/redemptions')) return original(url, options);
+        window.fetch = original;
+        window.testRequestId = JSON.parse(options.body).requestId;
+        if (!${beforeSend}) {
+          const response = await original(url, options);
+          if (response.status !== 201) return response;
+        }
+        throw new TypeError('Test connection interrupted');
+      };
+    })()`);
+    await click(recoveryButton);
+    await waitFor(`Boolean(document.querySelector('.modal.show #confirmRedeem:enabled'))`, 'new redemption confirmation');
+    await click('#confirmRedeem');
+    await waitFor(`document.querySelector('#redeemError[data-feedback="warning"]')?.textContent.includes('Redemption unconfirmed') &&
+      document.querySelector('#confirmRedeem:enabled')?.textContent === 'Check status'`, mode);
+    const key = await evaluate('window.testRequestId');
+    assert.ok(key);
+    const check = 'GET /api/buyer/redemptions/by-request/' + key;
+    const post = 'POST /api/buyer/redemptions';
+    if (mode === 'closed dialog') {
+      await click('#modalClose');
+      await waitFor(`Boolean(document.querySelector('#checkPendingRedemption:enabled'))`, 'pending after close');
+      await click('#checkPendingRedemption');
+    } else if (mode === 'page reload') {
+      await call('Page.reload');
+    } else {
+      await click('#confirmRedeem');
+      if (beforeSend) {
+        await waitFor(`document.querySelector('#confirmRedeem:enabled')?.textContent === 'Retry redemption'`, 'explicit retry');
+        assert.deepEqual(pickupRequests, [check], 'checking a missing request must not spend points');
+        await click('#confirmRedeem');
+      }
+    }
+    await waitFor(`document.querySelector('#pickupQrImage')?.naturalWidth > 0`, 'recovered pickup after ' + mode);
+    assert.deepEqual(pickupRequests, beforeSend ? [check, check, post] : [post, check], mode);
+    const after = (await api('/buyer/summary', buyerA.token)).data;
+    const newPickups = after.redemptions.filter(r => !before.redemptions.some(old => old.id === r.id));
+    assert.equal(newPickups.length, 1);
+    assert.equal(newPickups[0].rewardId, recoveryId);
+    assert.equal((await mongoose.model('RewardRedemption').findOne({ id: newPickups[0].id })).requestId, key);
+    assert.equal(await evaluate(`document.querySelector('.pickup-pass details strong').textContent`), newPickups[0].code);
+    assert.equal(walletBalance(before) - walletBalance(after), recoveryOffer.cost);
+    const current = (await api('/buyer/store/rewards', secondSeller.token)).data.rewards.find(r => r.id === recoveryId);
+    assert.equal(current.stock, recoveryOffer.stock - after.redemptions.filter(r => r.rewardId === recoveryId).length);
+    await click('#modalClose');
+    results.push({ check: `Interrupted redemption (${mode}) recovers the original request with one debit and one pickup`, passed: true });
+  }
+  server.removeListener('request', recordRequest);
   await logout();
   await evaluate(`localStorage.setItem('gunpla.receipts.v1',JSON.stringify([{id:'POISON-RECEIPT',points:999999}]));localStorage.setItem('gunpla.transactions.v1',JSON.stringify([{receiptId:'POISON-RECEIPT',points:999999}]));localStorage.setItem('gunpla.redemptions.v1',JSON.stringify([{title:'POISON-REWARD'}]));`);
   await login(buyerB);
@@ -540,6 +874,25 @@ async function main() {
   assert.equal(other.receipts.length, 0);
   assert.equal(other.redemptions.length, 0);
   results.push({ check: 'Buyer switch clears prior receipts/points/rewards and ignores legacy browser data', passed: true });
+  await call('Emulation.setDeviceMetricsOverride', { width: 320, height: 844, deviceScaleFactor: 1, mobile: true });
+  await navigate('index.html');
+  await waitFor(`document.querySelector('#buyerOverview .buyer-overview-grid strong')?.textContent === '0' && document.querySelector('#featuredProducts .reserve-btn:enabled')`, 'first reservation from an empty hub');
+  assert.ok(await evaluate(`document.querySelector('.brand').offsetHeight >= 44`));
+  await click('#menuBtn');
+  await evaluate(`document.querySelector('.nav-menu-trigger').focus()`);
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', windowsVirtualKeyCode: 40 });
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowDown', windowsVirtualKeyCode: 40 });
+  assert.equal(await evaluate(`document.activeElement.pathname`), '/receipts.html');
+  await evaluate(`document.querySelector('#logoutBtn').focus()`);
+  assert.equal(await evaluate(`document.querySelector('#menuBtn').getAttribute('aria-expanded')`), 'false');
+  results.push({ check: 'Mobile navigation supports keyboard shortcuts and collapses when focus leaves', passed: true });
+  await click('#featuredProducts .reserve-btn:enabled');
+  await waitFor(`document.querySelector('.modal.show .transaction-summary')`, 'first hold summary');
+  await click('#modalClose');
+  await waitFor(`document.querySelector('#buyerOverview .buyer-overview-grid strong')?.textContent === '1' && document.querySelector('#buyerOverview .next-pickup')`, 'hub shows new pickup without navigation');
+  const firstHold = (await api('/buyer/summary', buyerB.token)).data.reservations[0];
+  assert.equal((await api('/buyer/reservations/' + firstHold.id, buyerB.token, 'PATCH', { status: 'Cancelled' })).status, 200);
+  results.push({ check: 'The first reservation updates the buyer hub immediately and shows the pickup deadline', passed: true });
   await mongoose.connection.collection('loyaltywallets').insertOne({
     buyerId: other.accountId, balance: 75, lifetimeEarned: 75, lifetimeSpent: 0
   });
@@ -640,6 +993,107 @@ async function main() {
     card.textContent.includes('Seller workshop') && card.textContent.includes('Corrected venue') &&
     card.querySelector('.event-status')?.textContent === 'Cancelled' && card.querySelector('.event-rsvp')?.disabled)`, 'cancelled event in public listings');
   results.push({ check: 'Seller can back out of cancellation or confirm it to close public RSVPs', passed: true });
+  const rsvpEvent = await api('/events', seller.token, 'POST', {
+    title: 'Filter during RSVP', type: 'Workshop', description: 'A test listing only.', status: 'confirmed',
+    date: '2035-09-04', startTime: '13:00', endTime: '16:00', venue: 'Test venue', address: 'Test address',
+    organizer: 'Test organizer', fee: 0, capacity: 3
+  });
+  assert.equal(rsvpEvent.status, 201);
+  await login(buyerB);
+  await navigate('events.html');
+  await waitFor(`Boolean(document.querySelector('.event-rsvp:enabled'))`, 'workshop open for RSVP');
+  await evaluate(`(() => {
+    const original = window.fetch;
+    window.fetch = async (url, options) => {
+      if (!url.endsWith('/rsvp')) return original(url, options);
+      window.fetch = original;
+      const response = await original(url, options);
+      await new Promise(resolve => { window.releaseRsvp = resolve; });
+      return response;
+    };
+    const search = document.querySelector('#eventSearch');
+    search.value = 'Filter during RSVP';
+    search.dispatchEvent(new Event('input'));
+  })()`);
+  await click('.event-rsvp:enabled');
+  await waitFor(`Boolean(window.releaseRsvp)`, 'RSVP pending');
+  await click('[data-scope="open"]');
+  assert.equal(await evaluate(`document.querySelector('.event-rsvp').disabled && document.querySelector('#reloadEvents').disabled`), true);
+  await evaluate('window.releaseRsvp()');
+  await waitFor(`document.querySelector('.event-action-status[data-feedback="success"]')?.textContent.includes('RSVP confirmed') &&
+    document.querySelector('.event-rsvp:enabled')?.textContent === 'Cancel RSVP'`, 'updated card after filtering');
+  await click('[data-scope="going"]');
+  await click('.event-rsvp');
+  await waitFor(`document.querySelector('#eventCount').textContent.includes('RSVP cancelled') && !document.querySelector('.event-rsvp')`, 'cancel in My RSVPs');
+  results.push({ check: 'Filtering while an RSVP saves keeps the live action disabled and updates the current card', passed: true });
+  await logout();
+  const admin = { username: 'Review Admin', email: 'review-admin@test.invalid', role: 'admin' };
+  await require('../../models/User').create({ ...admin, isVerified: true, password: await require('bcryptjs').hash(password, 4) });
+  await login(admin);
+  await navigate('discover.html');
+  await waitFor(`Boolean(document.querySelector('.product-body a[href^="admin-dashboard.html?product="]'))`, 'admin moderation link');
+  for (const width of [361, 380, 381, 320]) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: true });
+    assert.ok(await evaluate(`document.fonts.ready.then(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      return rect('.brand b').right <= rect('#menuBtn').left && rect('#menuBtn').right <= rect('#logoutBtn').left;
+    })`), `Brand, menu and logout are separate at ${width}px`);
+  }
+  results.push({ check: 'Mobile admin header keeps the logo, menu and logout separate', passed: true });
+  assert.equal(await evaluate(`!document.querySelector('.reserve-btn, .view-kit')`), true);
+  const reviewedTitle = await evaluate(`document.querySelector('.product-title').textContent`);
+  await click('.product-body a[href^="admin-dashboard.html?product="]');
+  await waitFor(`document.querySelector('#productDialog')?.open`, 'admin listing review');
+  assert.equal(await evaluate(`document.querySelector('#productName').value`), reviewedTitle);
+  await click('#closeEditor');
+  await waitFor(`document.querySelector('#reviewCount')?.textContent.includes('awaiting review')`, 'live video review count');
+  assert.equal(await evaluate(`document.querySelectorAll('#moderationLinks a').length`), 3);
+  await click('#reviewRestock');
+  assert.equal(await evaluate(`document.querySelector('#statusFilter').value`), 'restock');
+  await click('#clearFiltersBtn');
+  assert.equal(await evaluate(`document.querySelector('#statusFilter').value`), '');
+  results.push({ check: 'Admin can moderate storefront listings and filter low inventory without buyer controls', passed: true });
+  await navigate('admin-dashboard.html');
+  await waitFor(`Boolean(document.querySelector('#databaseMonitor'))`, 'administrator database checks');
+  await click('#databaseMonitor summary');
+  await waitFor(`document.querySelector('#databaseReport')?.textContent.includes('Overdue reservations')`, 'live health metrics');
+  assert.equal(await evaluate(`document.querySelector('#databaseHealth').textContent`), 'Needs attention');
+  results.push({ check: 'Only administrators see the monitor and missing worker heartbeats are visible', passed: true });
+  const pickups = mongoose.connection.db.collection('rewardredemptions');
+  const cleanup = await pickups.createIndex({ collectBy: 1 }, { name: 'legacy_cleanup', expireAfterSeconds: 315360000 });
+  try {
+    await click('#refreshDatabase');
+    await waitFor(`document.querySelector('#databaseReport [role="alert"]')?.textContent.includes('redemptions are paused')`, 'TTL warning');
+  } finally { await pickups.dropIndex(cleanup); }
+  await click('#refreshDatabase');
+  await waitFor(`document.querySelector('#databaseReport')?.textContent.includes('Unsafe reward TTL indexes') &&
+    !document.querySelector('#databaseReport [role="alert"]')`, 'TTL warning cleared');
+  results.push({ check: 'Admin monitor flags a legacy reward TTL index and clears the warning after removal', passed: true });
+  const reconciliation = require('../../utils/reconciliation');
+  const reviewDraft = '[data-review-issue="inventory:browser-draft"] textarea[name="note"]';
+  await reconciliation.report('inventory', 'browser-draft');
+  await click('#refreshDatabase');
+  await waitFor(`Boolean(document.querySelector('${reviewDraft}'))`, 'inventory review form');
+  await evaluate(`(() => {
+    const field = document.querySelector('${reviewDraft}');
+    field.value = 'Checked the stock ledger';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    const original = window.fetch;
+    window.fetch = (url, options) => {
+      if (!String(url).includes('/admin/database?')) return original(url, options);
+      window.fetch = original;
+      window.testDatabaseFailure = true;
+      return Promise.reject(new TypeError('Database checks offline'));
+    };
+  })()`);
+  await click('#refreshDatabase');
+  await waitFor(`window.testDatabaseFailure && !document.querySelector('#refreshDatabase').disabled`, 'failed database refresh');
+  assert.equal(await evaluate(`document.querySelector('${reviewDraft}')?.value`), 'Checked the stock ledger');
+  await reconciliation.report('inventory', 'browser-other');
+  await click('#refreshDatabase');
+  await waitFor(`document.querySelector('[data-review-issue="inventory:browser-other"] textarea')?.value === ''`, 'fresh report with a second review');
+  assert.equal(await evaluate(`document.querySelector('${reviewDraft}')?.value`), 'Checked the stock ledger');
+  results.push({ check: 'Admin review draft stays with its issue through failed and successful refreshes', passed: true });
   assert.deepEqual(exceptions, []);
   results.push({ check: 'No uncaught browser JavaScript errors', passed: true });
   console.log(JSON.stringify({ passed: results.length, output, results }, null, 2));

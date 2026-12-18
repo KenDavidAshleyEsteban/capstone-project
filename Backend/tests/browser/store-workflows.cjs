@@ -288,6 +288,27 @@ async function main() {
   await navigate(sellerStores);
   await waitFor(`Boolean(document.querySelector('[data-store-add]'))`, 'seller first-store creation control');
   await openAddForm('[data-store-add]');
+  const pressMapKey = async (key, windowsVirtualKeyCode) => {
+    assert.equal(await evaluate('document.activeElement.id'), 'storeMap');
+    for (const type of ['keyDown', 'keyUp']) {
+      await call('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode });
+    }
+  };
+  const draftCoordinates = () => evaluate(`['latitude', 'longitude'].map(name => document.querySelector('#storeForm').elements[name].value)`);
+  await click('#pickStoreLocation');
+  await pressMapKey('Enter', 13);
+  await waitFor(`document.activeElement === document.querySelector('#storeForm').elements.latitude`, 'focus returns to the selected latitude');
+  const picked = await draftCoordinates();
+  // The empty directory opens at Baguio. Allow for Leaflet rounding to map pixels.
+  assert.ok(Math.abs(Number(picked[0]) - 16.412) < 0.0002 && Math.abs(Number(picked[1]) - 120.596) < 0.0002, 'Enter selects the map center');
+  await click('#pickStoreLocation');
+  await pressMapKey('Escape', 27);
+  await waitFor(`document.activeElement.id === 'pickStoreLocation' && !document.querySelector('#storeMap.is-picking')`, 'Escape returns to the pin picker');
+  assert.deepEqual(await draftCoordinates(), picked, 'Escape keeps the previous pin');
+  await click('#clearStoreLocation');
+  assert.deepEqual(await draftCoordinates(), ['', ''], 'Clear the draft before testing pointer placement');
+  results.push({ check: 'Enter selects the map center and Escape preserves the draft pin and restores keyboard focus', passed: true });
+
   await click('#pickStoreLocation');
   const point = await evaluate(`(() => { const rect=document.querySelector('#storeMap').getBoundingClientRect(); return {x:rect.left+rect.width*.6,y:rect.top+rect.height*.5}; })()`);
   await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
@@ -381,6 +402,19 @@ async function main() {
   assert.equal(await evaluate(`document.querySelectorAll('.store-edit-btn,.store-delete-btn').length`), 0);
   assert.equal((await api(`/stores/${saved.id}`, buyer.token, 'DELETE', { expectedRevision: saved.revision })).status, 403);
   results.push({ check: 'Buyers see listings but cannot edit or delete another account’s stores', passed: true });
+
+  await evaluate(`document.querySelector('#storeSearch').value='tools'; document.querySelector('#storeSearch').dispatchEvent(new Event('input'))`);
+  await waitFor(`document.querySelector('#retryStoreMap')?.offsetWidth > 0 && document.querySelector('#storeMapStatus').textContent.includes('could not load')`, 'map fallback with blocked tiles');
+  assert.ok(await evaluate(`document.querySelector('.store-address').textContent.includes('Session Road') && document.querySelector('.store-card a[href*="google.com/maps/dir/"]') !== null`));
+  // Use a local tile stand-in on retry to test recovery without contacting OpenStreetMap.
+  await evaluate(`L.TileLayer.prototype.getTileUrl = () => 'vendor/leaflet/images/layers.png'; document.querySelector('#retryStoreMap').focus()`);
+  await click('#retryStoreMap');
+  await waitFor(`document.querySelector('#storeMap .leaflet-tile-loaded') && document.querySelector('#retryStoreMap').hidden && document.querySelector('#storeMapStatus').textContent.includes('Drag to explore')`, 'map retry loads replacement tiles');
+  assert.equal(await evaluate('document.activeElement.id'), 'storeMap');
+  assert.equal(await evaluate(`document.querySelector('#storeSearch').value`), 'tools');
+  assert.equal(await evaluate(`document.querySelectorAll('.store-card').length`), 1);
+  assert.equal(await evaluate(`document.querySelectorAll('#storeMap .leaflet-marker-icon').length`), 1);
+  results.push({ check: 'Blocked map tiles preserve directions and retry restores imagery without losing the search or pin', passed: true });
 
   await logout();
   await login(seller);

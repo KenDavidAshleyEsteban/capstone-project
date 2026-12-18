@@ -31,8 +31,8 @@
         ${video.reviewedAt ? `<small>${escape(statuses[video.status])} by ${escape(video.reviewer)} on ${escape(date(video.reviewedAt))}</small>` : ''}
         ${video.reviewNote ? `<p class="build-video-review-note">Review note: ${escape(video.reviewNote)}</p>` : ''}
         ${mode === 'review' && video.reviewHistory?.length ? `<details class="video-review-history"><summary>Review history (${video.reviewHistory.length})</summary><ul>${video.reviewHistory.map((review) => `<li>${escape(statuses[review.decision])} by ${escape(review.reviewer)} · ${escape(date(review.at))}${review.note ? `<p>${escape(review.note)}</p>` : ''}</li>`).join('')}</ul></details>` : ''}
-        ${mode === 'review' && ['pending', 'approved', 'rejected'].includes(video.status) ? `<form class="video-review-form"><label>Review note<textarea name="note" maxlength="500" placeholder="Required when rejecting a video"></textarea></label><div class="hero-actions"><button type="submit" name="decision" value="approved" class="primary-btn">Approve & publish</button><button type="submit" name="decision" value="rejected" class="ghost-btn">Reject / unpublish</button></div></form>` : ''}
-        ${mode === 'mine' ? '<button type="button" class="ghost-btn video-withdraw-btn">Withdraw video</button>' : ''}
+        ${mode === 'review' && ['pending', 'approved', 'rejected'].includes(video.status) ? `<form class="video-review-form"><label>Review note<textarea name="note" maxlength="500" placeholder="Required when rejecting a video"></textarea></label><div class="hero-actions"><button type="submit" name="decision" value="approved" class="primary-btn">Approve & publish</button><button type="submit" name="decision" value="rejected" class="ghost-btn destructive">Reject / unpublish</button></div></form>` : ''}
+        ${mode === 'mine' ? '<button type="button" class="ghost-btn destructive video-withdraw-btn">Withdraw video</button>' : ''}
         <p class="video-action-status" role="status"></p>
       </div></article>`).join('');
   }
@@ -68,6 +68,7 @@
       if (!button) return;
       const card = button.closest('[data-video-id]');
       const status = card.querySelector('.video-action-status');
+      const hadFocus = document.activeElement === button;
       button.disabled = true;
       try {
         if (button.matches('.video-preview-btn')) {
@@ -91,6 +92,8 @@
           status.textContent = '';
           privatePreviews.set(video, url);
           video.src = url;
+          // Disabling the trigger moves focus to the page. Respect any later Tab navigation.
+          if (hadFocus && (document.activeElement === document.body || document.activeElement === button)) video.focus();
         } else {
           await request(`/${card.dataset.videoId}`, { method: 'DELETE' });
           await reload();

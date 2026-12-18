@@ -35,9 +35,11 @@
     if (!container) return;
     container.innerHTML = `
       <section class="guide-infographic" aria-labelledby="scaleGraphicTitle">
-        <div class="guide-infographic-heading"><p class="kicker">Size at a glance</p><h2 id="scaleGraphicTitle">Different grades. Different sizes.</h2><p>Approximate model heights from feet to head, shown on the orange measurement lines.</p></div>
+        <div class="guide-infographic-heading"><p class="kicker">Size at a glance</p><h2 id="scaleGraphicTitle">Different grades. Different sizes.</h2><p>The lines show each model’s approximate height from feet to head.</p></div>
         <div class="guide-scale-chart" role="img" aria-label="Approximate body heights on one shared baseline: Entry Grade Nu Gundam at 1 to 144, 15.3 centimeters; Master Grade ZZ Gundam at 1 to 100, 19.9 centimeters; Perfect Grade Unleashed Nu Gundam at 1 to 60, 38 centimeters, or about 56 centimeters including fin funnels. EG and MG heights are scale estimates. Photos illustrate relative sizes and poses can affect their apparent height.">
-          ${scaleExamples.map((item) => `<div class="guide-scale-column"><div class="guide-scale-figure" style="--photo-height:${100 * photoHeightCm(item) / tallestPhotoCm}%;--body-height:${100 * item.bodyCm / tallestPhotoCm}%"><span class="guide-scale-body-marker" aria-hidden="true"><span class="guide-scale-height-label">≈${item.bodyCm.toFixed(1)} cm</span></span><svg viewBox="${item.bounds.join(' ')}" width="${item.bounds[2]}" height="${item.bounds[3]}" aria-hidden="true" focusable="false"><image href="${escape(gradePhotos[item.photoGrade ?? item.grade])}" width="${item.width}" height="${item.height}"/></svg></div></div>`).join('')}
+          ${scaleExamples.map((item) => `<div class="guide-scale-column"><div class="guide-scale-figure" style="--photo-height:${100 * photoHeightCm(item) / tallestPhotoCm}%;--body-height:${100 * item.bodyCm / tallestPhotoCm}%"><span class="guide-scale-body-marker" aria-hidden="true"><span class="guide-scale-height-label">≈${item.bodyCm.toFixed(1)} cm</span></span><svg viewBox="${item.bounds.join(' ')}" width="${item.bounds[2]}" height="${item.bounds[3]}" aria-hidden="true" focusable="false"><image href="${escape(gradePhotos[item.photoGrade ?? item.grade])}" width="${item.width}" height="${item.height}"/></svg></div>
+            <strong>${escape(item.grade)} <span>1/${item.scale}</span></strong><small>${escape(item.name)}</small>
+          </div>`).join('')}
         </div>
       </section>
 
@@ -62,7 +64,10 @@
       if (!grade) return;
       const profile = profiles[code];
       container.querySelectorAll('.guide-grade-choice').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.grade === code)));
-      detail.innerHTML = `<div class="guide-explorer-emblem"><span aria-hidden="true">${escape(code)}</span><img class="guide-grade-photo" src="${escape(gradePhotos[code])}" alt="${escape(grade.name)} Gunpla model" width="400" height="400" loading="lazy" decoding="async"></div><div><span class="pill yellow">${escape(grade.scale)}</span><h3>${escape(profile[0])}</h3><p>${escape(profile[1])}</p><dl class="guide-explorer-facts"><div><dt>What to expect</dt><dd>${escape(profile[2])}</dd></div><div><dt>Build focus</dt><dd>${escape(profile[3])}</dd></div></dl><a href="discover.html" class="ghost-btn">Browse local kits</a></div>`;
+      detail.innerHTML = `<div class="guide-explorer-emblem"><span aria-hidden="true">${escape(code)}</span><img class="guide-grade-photo" src="${escape(gradePhotos[code])}" alt="${escape(grade.name)} Gunpla model" width="400" height="400" loading="lazy" decoding="async"></div>
+        <div><span class="pill">${escape(grade.scale)} · ${escape(grade.time)}</span><h3>${escape(profile[0])}</h3><p>${escape(profile[1])}</p>
+        <dl class="guide-explorer-facts"><div><dt>What to expect</dt><dd>${escape(profile[2])}</dd></div><div><dt>Build focus</dt><dd>${escape(profile[3])}</dd></div></dl>
+        <a href="discover.html?grade=${encodeURIComponent(code)}" class="primary-btn">Browse ${escape(code)} kits ${window.GUNPLA_ICON("arrow")}</a></div>`;
     };
     container.addEventListener('click', (event) => {
       const button = event.target.closest('.guide-grade-choice');

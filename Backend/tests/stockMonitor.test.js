@@ -21,6 +21,28 @@ function setup(fetcher) {
 }
 const response = (products = [], status = 200) => ({ ok: status === 200, status, json: async () => ({ products, checkedAt: '2026-10-15T03:30:00Z' }) });
 
+test('stock timestamps stay quiet on unchanged polls and announce manual checks, changes and failures', async () => {
+  const notice = { textContent: '' };
+  const statusElement = { parentElement: { dataset: {}, querySelector: () => notice } };
+  let changes = 0;
+  const state = setup(async () => response());
+  const monitor = state.api.create({ url: '/api/products/stock', statusElement, onData: () => changes });
+  monitor.start();
+  await tick();
+  await state.poll();
+  assert.match(statusElement.textContent, /Checked/);
+  assert.equal(notice.textContent, '');
+  await monitor.checkNow();
+  assert.match(notice.textContent, /Checked/);
+  changes = 2;
+  await state.poll();
+  assert.match(notice.textContent, /2 listings updated/);
+  state.navigator.onLine = false;
+  await state.poll();
+  assert.match(notice.textContent, /offline/);
+  monitor.stop();
+});
+
 test('stock polling repeats every 15 seconds and merges metadata without discarding product photos', async () => {
   let calls = 0;
   const state = setup(async () => { calls++; return response([{ _id: 'p1', stock: calls, status: 'Low Stock' }]); });

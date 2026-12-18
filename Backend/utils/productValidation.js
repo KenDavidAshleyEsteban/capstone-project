@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const { canonical } = require('./sellerIds');
 
 const GRADES = ['EG', 'HG', 'RG', 'MG', 'PG', 'SD', 'RE/100', 'Other'];
 const SKILLS = ['Beginner', 'Intermediate', 'Advanced'];
@@ -41,6 +42,8 @@ function validateImage(value) {
   }
 }
 
+const MAX_STOCK = 1000000;
+
 function inventoryStatus(stock, status) {
   if (['Pre-order', 'Restock Soon'].includes(status)) return status;
   return stock === 0 ? 'Out of Stock' : stock <= 5 ? 'Low Stock' : 'Available';
@@ -65,13 +68,14 @@ function validateProduct(body, existing = null) {
     data[field] = data[field].trim();
   }
   if (!/^[A-Za-z0-9_-]+$/.test(data.id)) throw new InputError('Use letters, numbers, hyphens, or underscores for the SKU.', 'id');
+  data.storeId = canonical(data.storeId);
   if (!GRADES.includes(data.grade)) throw new InputError('Choose a valid kit grade.', 'grade');
   if (!SKILLS.includes(data.skill)) throw new InputError('Choose a valid skill level.', 'skill');
   if (typeof data.price !== 'number' || !Number.isFinite(data.price) || data.price < 0 || data.price > 10000000
       || Math.abs(data.price * 100 - Math.round(data.price * 100)) > 0.00001) {
     throw new InputError('Enter a price from 0 to 10,000,000 with at most two decimal places.', 'price');
   }
-  if (!Number.isSafeInteger(data.stock) || data.stock < 0 || data.stock > 1000000) {
+  if (!Number.isSafeInteger(data.stock) || data.stock < 0 || data.stock > MAX_STOCK) {
     throw new InputError('Enter a whole stock quantity from 0 to 1,000,000.', 'stock');
   }
   if (data.status && !STATUSES.includes(data.status)) throw new InputError('Choose a valid availability.', 'status');
@@ -80,4 +84,4 @@ function validateProduct(body, existing = null) {
   return data;
 }
 
-module.exports = { validateProduct, validateImage, inventoryStatus, InputError, GRADES, SKILLS, STATUSES };
+module.exports = { validateProduct, validateImage, inventoryStatus, InputError, GRADES, SKILLS, STATUSES, MAX_STOCK };

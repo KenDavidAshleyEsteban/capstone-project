@@ -1,10 +1,12 @@
 const mongoose = require('mongoose');
+const { canonical } = require('../utils/sellerIds');
 const receiptSchema = new mongoose.Schema({
   id: { type: String, required: true, unique: true },
   reservationId: { type: String, required: true, unique: true },
   saleId: { type: String, required: true, unique: true },
   buyerId: { type: String, required: true, index: true },
-  storeId: { type: String, required: true },
+  creditStoreId: { type: String, set: canonical },
+  storeId: { type: String, set: canonical, required: true },
   store: { type: String, required: true },
   date: { type: String, required: true },
   amount: { type: Number, required: true, min: 0 },

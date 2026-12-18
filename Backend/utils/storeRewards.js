@@ -5,6 +5,7 @@ const Product = require('../models/Product');
 const User = require('../models/User');
 const templates = require('./rewardCatalog');
 const deductStock = require('./deductStock');
+const { MAX_STOCK } = require('./productValidation');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const templateFor = id => templates.find(item => item.id === id);
@@ -67,7 +68,7 @@ async function settings(storeId) {
     StoreReward.find({ storeId, archived: false }).sort({ createdAt: -1 }).lean(),
     Product.find({ storeId }).select(productFields).sort({ name: 1 }).lean(),
     RewardRedemption.aggregate([
-      { $match: { storeId } }, { $group: { _id: '$rewardId', count: { $sum: 1 } } }
+      { $match: { storeId, status: { $ne: 'Expired' } } }, { $group: { _id: '$rewardId', count: { $sum: 1 } } }
     ])
   ]);
   const redeemed = new Map(totals.map(row => [row._id, row.count]));
@@ -109,7 +110,7 @@ function validate(input) {
   if (typeof description !== 'string' || !description.trim() || description.trim().length > 500) throw fail(400, 'Enter a description up to 500 characters.');
   if (!Number.isSafeInteger(cost) || cost < 1 || cost > 1000000) throw fail(400, 'Enter a whole point cost from 1 to 1,000,000.');
   if (typeof enabled !== 'boolean') throw fail(400, 'Choose whether the reward is enabled.');
-  if (stock !== null && (!Number.isSafeInteger(stock) || stock < 0 || stock > 1000000)) throw fail(400, 'Enter whole stock from 0 to 1,000,000 or choose unlimited.');
+  if (stock !== null && (!Number.isSafeInteger(stock) || stock < 0 || stock > MAX_STOCK)) throw fail(400, 'Enter whole stock from 0 to 1,000,000 or choose unlimited.');
   if (productId !== null && (typeof productId !== 'string' || !/^[a-f0-9]{24}$/.test(productId) || stock !== null)) {
     throw fail(400, 'Linked rewards use the selected product’s stock.');
   }
@@ -138,6 +139,13 @@ async function save(storeId, id, input, archive, session) {
     if (!old) {
       await StoreReward.create([{ ...data, id: id || `reward-${randomUUID()}`, storeId, revision: 1 }], { session });
       return;
+    }
+    if (old.stock !== null && old.stock !== data.stock) {
+      const held = await RewardRedemption.countDocuments({
+        storeId, rewardId: id, status: 'Ready for pickup', inventorySource: 'reward'
+      }).session(session);
+      if (held && data.stock === null) throw fail(409, 'Keep limited stock until outstanding pickups are collected or refunded.');
+      if (data.stock > MAX_STOCK - held) throw fail(409, `Enter at most ${MAX_STOCK - held} available units to leave room for outstanding pickups.`);
     }
     old.set(data);
   }

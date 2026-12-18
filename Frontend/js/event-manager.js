@@ -22,8 +22,9 @@
   function edit(event = {}) {
     if (!context) return;
     const { container, request, onSaved, onClose } = context;
+    const heading = context.standalone ? "h1" : "h2";
     container.innerHTML = `<section class="event-editor" aria-labelledby="eventEditorTitle">
-      <h2 id="eventEditorTitle">${event.id ? "Edit event" : "Add event"}</h2>
+      <${heading} id="eventEditorTitle">${event.id ? "Edit event" : "Add event"}</${heading}>
       <p>Publish only confirmed information. Confirmed events require a complete schedule, venue/address, organizer, fee, and capacity before RSVPs can open. One RSVP reserves one seat; fees are arranged with the organizer.</p>
       <form id="eventForm" class="event-form">
         <label>Status<select name="status"><option value="sample">Sample · RSVP closed</option><option value="confirmed">Confirmed</option><option value="cancelled">Cancelled · RSVP closed</option></select></label>
@@ -91,7 +92,7 @@
       </div>
       <div class="event-editor-actions">
         <button class="primary-btn event-edit" type="button">Edit event</button>
-        ${event.status === "cancelled" ? "" : '<button class="ghost-btn event-cancel" type="button">Cancel event</button>'}
+        ${event.status === "cancelled" ? "" : '<button class="ghost-btn destructive event-cancel" type="button">Cancel event</button>'}
       </div>
     </article>`;
   }
@@ -100,7 +101,7 @@
     const request = window.GUNPLA_EVENTS.createRequest(api, account);
     const createEvent = () => edit({ status: "confirmed", organizer: account.storeName });
     mount({
-      container, request,
+      container, request, standalone: true,
       onClose: () => showEvents(),
       onSaved(saved, original) {
         const action = original.id ? "updated" : "published";

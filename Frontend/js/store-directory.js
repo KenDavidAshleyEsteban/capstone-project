@@ -13,6 +13,14 @@
 
   function mount({ container, api, getAccount, ownListings = false }) {
     const account = getAccount();
+    let sellerFilter = ownListings ? null : new URLSearchParams(location.search).get("seller");
+    function clearSellerFilter() {
+      if (!sellerFilter) return;
+      sellerFilter = null;
+      const url = new URL(location.href);
+      url.searchParams.delete("seller");
+      if (location.protocol !== "file:") history.replaceState(history.state, "", url);
+    }
     const find = (selector) => container.querySelector(selector);
     let stores = [];
     let selectedId = null;
@@ -26,26 +34,28 @@
     const canManage = (store) => permissions && (account.id === store.ownerId || permissions.canManageAll);
 
     container.innerHTML = `
-      <section id="storeEditor" class="info-card store-editor" aria-labelledby="storeEditorTitle" hidden></section>
+      <section id="storeEditor" class="info-card store-editor" hidden></section>
       <p id="storeActionStatus" class="store-action-status" role="status" aria-live="polite"></p>
       <section class="toolbar single" aria-label="Find stores">
         <label for="storeSearch" class="store-search-label">${ownListings ? "Find a listing" : "Find a store"}</label>
-        <input type="search" id="storeSearch" placeholder="Search store, address, city, or specialty" aria-controls="stores" />
+        <div class="search">${window.GUNPLA_ICON("search")}<input type="search" id="storeSearch" placeholder="Name, city or specialty" aria-controls="stores" /></div>
       </section>
       <section class="store-map-panel" aria-labelledby="storeMapTitle">
         <div class="store-map-heading">
           ${ownListings
             ? '<div><h2 id="storeMapTitle">Your store locations</h2><p>Review your listings and choose map pins when editing them.</p></div>'
-            : '<div><span class="pill yellow">Community directory</span><h2 id="storeMapTitle">Explore store locations</h2><p>Choose a pin or select a store below to plan your visit.</p></div>'}
-          <button type="button" class="ghost-btn" id="showAllStores">Show all stores</button>
+            : '<div><h2 id="storeMapTitle">Store locations</h2><p>Choose a map pin or browse the list.</p></div>'}
+          <div class="store-view-actions"><a class="ghost-btn" href="#storeResults">View list</a>
+          <button type="button" class="ghost-btn" id="showAllStores">Show all stores</button></div>
         </div>
         <div id="storeMap" class="store-map" role="region" aria-label="Map of submitted store locations" aria-describedby="storeMapNote storeMapStatus" tabindex="0"></div>
         <div class="store-map-caption">
           <p id="storeMapNote">${ownListings ? "Pins appear in the public directory after you save a listing." : "Locations are supplied by the person adding each store. Confirm the address and opening hours before visiting."}</p>
           <p id="storeMapStatus" role="status"></p>
+          <button type="button" class="ghost-btn" id="cancelStoreLocation" hidden>Cancel pin selection</button>
         </div>
       </section>
-      <p class="store-results" id="storeResults" role="status"></p>
+      <p class="store-results" id="storeResults" role="status" tabindex="-1"></p>
       <section class="store-grid" id="stores" aria-label="Matching stores" aria-busy="true"></section>`;
 
     const mapFeature = window.GUNPLA_STORE_MAP;
@@ -56,7 +66,12 @@
     const map = mapFeature.create({
       container: mapContainer,
       status: find("#storeMapStatus"),
+      cancelButton: find("#cancelStoreLocation"),
       onSelect: (id) => selectStore(id),
+      onLocationCancel() {
+        find("#storeEditorStatus").textContent = "Pin selection cancelled. Coordinates unchanged.";
+        find("#pickStoreLocation").focus();
+      },
       onLocationPick: (coordinates) => {
         const form = find("#storeForm");
         if (!form || editor.hidden) return;
@@ -153,7 +168,7 @@
       const website = safeWebsite(store.website);
       const canShowOnMap = map.available && mapFeature.hasCoordinates(store);
       return `<article class="info-card store-card" data-store-id="${escape(store.id)}">
-        <div class="card-row wrap"><span class="pill red">${escape(store.city)}</span>${store.barangay ? `<span class="pill">${escape(store.barangay)}</span>` : ""}</div>
+        <div class="card-row wrap"><span class="pill">${window.GUNPLA_ICON("pin")} ${escape(store.city)}</span>${store.barangay ? `<span class="pill">${escape(store.barangay)}</span>` : ""}</div>
         <h3>${escape(store.name)}</h3>
         ${store.description ? `<p class="store-description">${escape(store.description)}</p>` : ""}
         <p class="store-address">${escape(store.location)}<br>${escape([store.barangay, store.city].filter(Boolean).join(", "))}</p>
@@ -165,24 +180,26 @@
           ${website ? `<div><dt>Website</dt><dd><a href="${escape(website)}" target="_blank" rel="noopener noreferrer">Visit website ↗</a></dd></div>` : ""}
         </dl>
         <div class="store-card-actions">
+          ${!ownListings && store.ownerId && account?.role !== "admin" ? `<a class="ghost-btn" href="discover.html?seller=${encodeURIComponent(store.ownerId)}">${window.GUNPLA_ICON("box")} Seller’s kits</a>` : ""}
           ${canShowOnMap ? `<button type="button" class="primary-btn store-map-btn" aria-label="View ${escape(store.name)} on map" aria-controls="storeMap" aria-pressed="false">View on map</button>` : `<a class="primary-btn" href="${escape(urls.map)}" target="_blank" rel="noopener noreferrer">Open map ↗</a>`}
           <a class="ghost-btn" href="${escape(urls.directions)}" target="_blank" rel="noopener noreferrer" aria-label="Directions to ${escape(store.name)} (opens Google Maps)">Directions ↗</a>
         </div>
         ${urls.streetView ? `<a class="store-street-view" href="${escape(urls.streetView)}" target="_blank" rel="noopener noreferrer">Street View nearby ↗</a>` : ""}
-        ${canManage(store) ? `<div class="store-manage-actions"><button type="button" class="ghost-btn store-edit-btn" ${busy ? "disabled" : ""}>Edit details</button><button type="button" class="ghost-btn store-delete-btn" ${busy ? "disabled" : ""}>Remove</button></div><div class="store-delete-confirm" hidden><p>Remove <strong>${escape(store.name)}</strong> from the directory?</p><button type="button" class="ghost-btn store-delete-yes">Remove store</button><button type="button" class="ghost-btn store-delete-no">Keep store</button></div>` : ""}
+        ${canManage(store) ? `<div class="store-manage-actions"><button type="button" class="ghost-btn store-edit-btn" ${busy ? "disabled" : ""}>Edit details</button><button type="button" class="ghost-btn destructive store-delete-btn" ${busy ? "disabled" : ""}>Remove</button></div><div class="store-delete-confirm" hidden><p>Remove <strong>${escape(store.name)}</strong> from the directory?</p><button type="button" class="ghost-btn destructive store-delete-yes">Remove store</button><button type="button" class="ghost-btn store-delete-no">Keep store</button></div>` : ""}
       </article>`;
     }
 
     function draw() {
       const query = find("#storeSearch").value.trim().toLowerCase();
-      const visible = stores.filter((store) => [store.name, store.barangay, store.city, store.location, ...store.specialties].join(" ").toLowerCase().includes(query));
+      const visible = stores.filter((store) => (!sellerFilter || store.ownerId === sellerFilter)
+        && [store.name, store.barangay, store.city, store.location, ...store.specialties].join(" ").toLowerCase().includes(query));
       if (!visible.some((store) => store.id === selectedId)) selectedId = null;
-      find("#storeResults").textContent = loading ? "Loading stores…" : loadError ? "Store directory unavailable" : `${visible.length} ${visible.length === 1 ? "store" : "stores"}${query ? " found for your search" : " in the directory"}`;
-      find("#showAllStores").disabled = loading || !stores.length;
+      find("#storeResults").textContent = loading ? "Loading stores…" : loadError ? "Store directory unavailable" : `${visible.length} ${visible.length === 1 ? "store" : "stores"}${sellerFilter ? " from this seller" : query ? " found for your search" : " in the directory"}`;
+      find("#showAllStores").disabled = loading || (!stores.length && !sellerFilter);
       list.setAttribute("aria-busy", String(loading));
       if (loading) list.innerHTML = '<div class="empty store-empty">Loading store details…</div>';
       else if (loadError) list.innerHTML = `<div class="empty store-empty" role="alert"><h3>Unable to load stores</h3><p>${escape(loadError)}</p><button type="button" class="ghost-btn" id="retryStores">Try again</button></div>`;
-      else list.innerHTML = visible.map(card).join("") || (query
+      else list.innerHTML = visible.map(card).join("") || (query || sellerFilter
         ? '<div class="empty store-empty"><h3>No stores match your search</h3><p>Try another name, address, city, or specialty.</p><button type="button" class="ghost-btn" id="clearStoreSearch">Clear search</button></div>'
         : `<div class="empty store-empty"><h3>No stores added yet</h3>${permissions?.canAdd ? '<button type="button" class="primary-btn" data-store-add>Add the first store</button>' : ""}</div>`);
       map.setStores(visible, { empty: !stores.length && !loading && !loadError });
@@ -206,6 +223,7 @@
 
     function closeEditor() {
       editor.hidden = true;
+      editor.removeAttribute("aria-labelledby");
       editor.replaceChildren();
       editing = null;
       map.stopPicking();
@@ -259,6 +277,7 @@
           <div class="store-form-actions"><button type="submit" class="primary-btn" id="saveStoreBtn">${store ? "Save changes" : "Save store"}</button><button type="button" class="ghost-btn" id="cancelStoreEditor">Cancel</button></div>
           <p id="storeEditorStatus" class="store-action-status" role="status" aria-live="polite"></p>
         </form>`;
+      editor.setAttribute("aria-labelledby", "storeEditorTitle");
       editor.hidden = false;
       find("#addStoreBtn")?.setAttribute("aria-expanded", "true");
       actionStatus.textContent = "";
@@ -282,7 +301,7 @@
       });
       find("#pickStoreLocation").addEventListener("click", () => {
         map.startPicking();
-        find("#storeEditorStatus").textContent = "Select a point on the map below. You can also enter coordinates using the keyboard.";
+        find("#storeEditorStatus").textContent = "";
         mapContainer.scrollIntoView({ block: "center", behavior: "instant" });
         mapContainer.focus({ preventScroll: true });
       });
@@ -349,6 +368,7 @@
       }
       if (event.target.closest("#retryStores")) await load();
       if (event.target.closest("#clearStoreSearch")) {
+        clearSellerFilter();
         find("#storeSearch").value = "";
         draw();
         find("#storeSearch").focus();
@@ -384,6 +404,7 @@
     });
     find("#storeSearch").addEventListener("input", draw);
     find("#showAllStores").addEventListener("click", () => {
+      clearSellerFilter();
       selectedId = null;
       find("#storeSearch").value = "";
       draw();

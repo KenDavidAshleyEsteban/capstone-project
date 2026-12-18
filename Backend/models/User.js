@@ -55,14 +55,6 @@ const UserSchema = new mongoose.Schema({
   }
 });
 
-UserSchema.pre("save", async function() {
-  if (this.role === "admin") {
-    const existingAdmin = await mongoose.model("User").findOne({ role: "admin" });
-    
-    if (existingAdmin && existingAdmin._id.toString() !== this._id.toString()) {
-      throw new Error("Access denied: Only one admin user is allowed in the system.");
-    }
-  }
-});
+UserSchema.index({ role: 1 }, require('../utils/adminIndex').options);
 
 module.exports = mongoose.model("User", UserSchema);

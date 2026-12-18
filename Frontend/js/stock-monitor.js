@@ -6,14 +6,14 @@
   function label(state) {
     if (state.status === 'auth') return 'Stock checks stopped. Sign in again to continue.';
     if (state.status === 'offline') return 'You are offline. Displayed stock may be out of date.';
-    if (state.status === 'error') return 'Unable to check stock. Showing the last known values; retrying automatically.';
+    if (state.status === 'error') return 'Unable to check stock. Showing the last known values. Retrying automatically.';
     if (state.status === 'paused') return state.reason || 'Stock checks paused while you edit.';
     if (state.status === 'checking') return 'Checking the latest stock…';
     const time = new Date(state.checkedAt).toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit', second: '2-digit' });
     return `Auto stock updates every 15 seconds · Checked ${time}${state.changes ? ` · ${state.changes} listings updated` : ''}`;
   }
 
-  function create({ url, token, onData, onState = () => {}, canUpdate = () => true, interval = 15000 }) {
+  function create({ url, token, statusElement, onData, onState = () => {}, canUpdate = () => true, interval = 15000 }) {
     let active = false;
     let suspended = false;
     let timer;
@@ -21,7 +21,22 @@
     let pending;
     let generation = 0;
     let lastChecked;
-    const emit = (status, extra = {}) => onState({ status, checkedAt: lastChecked, ...extra });
+    let manual = false;
+    const emit = (status, extra = {}) => {
+      const state = { status, checkedAt: lastChecked, ...extra };
+      if (statusElement) {
+        const bar = statusElement.parentElement;
+        const notice = bar.querySelector('[role="status"]');
+        bar.dataset.state = status;
+        statusElement.textContent = label(state);
+        // Keep automatic timestamps visible without interrupting screen readers.
+        const announce = manual || state.changes || ['offline', 'auth', 'error'].includes(status);
+        const message = announce ? statusElement.textContent : '';
+        if (notice && notice.textContent !== message && (announce || status === 'live')) notice.textContent = message;
+      }
+      if (status !== 'checking') manual = false;
+      onState(state);
+    };
     const clear = () => { window.clearTimeout(timer); timer = undefined; };
     const schedule = () => {
       clear();
@@ -95,7 +110,8 @@
       window.removeEventListener('pagehide', pagehide);
       window.removeEventListener('pageshow', pageshow);
     }
-    return { start, stop, refresh };
+    function checkNow() { manual = true; return refresh(); }
+    return { start, stop, refresh, checkNow };
   }
 
   function merge(products, snapshot) {

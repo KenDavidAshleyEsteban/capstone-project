@@ -46,6 +46,33 @@ test('product transfers preserve reservation ownership', { skip: !process.env.TE
   const transfer = (item, extra = {}) => api(admin, 'PUT', `/products/${item.id}`, { storeId: nextId, ...extra });
   const change = (user, id, status) => api(user, 'PATCH', `/buyer/reservations/${id}`, { status });
 
+  await t.test('seller and admin stock edits leave room for every reserved unit to return', async () => {
+    const item = await kit();
+    const update = (user, stock) => api(user, 'PUT', '/products/' + item.id, { stock });
+    assert.equal((await update(seller, 4)).status, 200);
+    const first = await api(buyer, 'POST', '/buyer/reservations', {
+      productId: item.id, quantity: 3, requestId: randomUUID()
+    });
+    const last = await reserve(item);
+    assert.equal(first.status, 201);
+    assert.equal(last.status, 201);
+    const before = await Product.findById(item._id).lean();
+    for (const user of [seller, admin]) {
+      const blocked = await update(user, 999997);
+      assert.equal(blocked.status, 409);
+      assert.equal(blocked.data.field, 'stock');
+      assert.equal(blocked.data.reserved, 4);
+      assert.equal(blocked.data.maxAvailable, 999996);
+    }
+    assert.deepEqual(await Product.findById(item._id).lean(), before);
+    assert.equal((await update(admin, 999996)).status, 200);
+    assert.equal((await change(buyer, first.data.id, 'Cancelled')).status, 200);
+    assert.equal((await update(seller, 1000000)).status, 409);
+    assert.equal((await change(buyer, last.data.id, 'Cancelled')).status, 200);
+    assert.equal((await Product.findById(item._id)).stock, 1000000);
+    assert.equal((await update(seller, 1000000)).status, 200);
+  });
+
   await t.test('only the final cancellation permits transfer, and retries restore stock once', async () => {
     const item = await kit();
     const first = await reserve(item);
@@ -136,5 +163,34 @@ test('product transfers preserve reservation ownership', { skip: !process.env.TE
       assert.equal(rows[0].storeId, saved.storeId);
       assert.equal(hold.data.storeId, saved.storeId);
     }
+  });
+
+  await t.test('only verified sellers can own storefront products while admins can manage all inventory', async () => {
+    const item = await kit();
+    const adminId = String(admin._id);
+    assert.equal((await transfer(item, { storeId: adminId })).status, 400);
+    await Product.updateOne({ _id: item._id }, { storeId: adminId });
+    assert.ok(!(await api(buyer, 'GET', '/products')).data.some(p => p.id === item.id));
+    const publicStock = async () => (await (await fetch(base + '/products/stock')).json()).products.some(p => p.id === item.id);
+    assert.equal(await publicStock(), false);
+    assert.equal((await reserve(item)).status, 409);
+    const dashboard = (await api(admin, 'GET', '/admin/dashboard')).data;
+    assert.ok(dashboard.products.some(p => p.id === item.id));
+    assert.ok(!dashboard.stores.some(s => s.id === adminId));
+    await User.updateOne({ _id: other._id }, { isVerified: false });
+    assert.equal((await transfer(item)).status, 400);
+    await User.updateOne({ _id: other._id }, { isVerified: true });
+    assert.equal((await transfer(item)).status, 200);
+    const hold = await reserve(item);
+    assert.equal(hold.status, 201);
+    await User.updateOne({ _id: other._id }, { isVerified: false });
+    assert.equal(await publicStock(), false);
+    assert.equal((await change(admin, hold.data.id, 'Completed')).status, 409);
+    assert.equal((await change(admin, hold.data.id, 'Cancelled')).status, 200);
+    await User.updateOne({ _id: other._id }, { isVerified: true });
+    assert.equal(await publicStock(), true);
+    const next = await reserve(item);
+    assert.equal((await change(admin, next.data.id, 'Completed')).status, 200);
+    assert.equal((await LoyaltyWallet.findOne({ buyerId: String(buyer._id), storeId: nextId })).balance, 10);
   });
 });

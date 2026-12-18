@@ -16,14 +16,30 @@ try {
 const app = require('./app');
 const PORT = process.env.PORT || 5000;
 
-mongoose.connect(process.env.MONGODB_URI)
+// Inspect existing deployments before Mongoose can build indexes or write data.
+mongoose.connect(process.env.MONGODB_URI, { autoIndex: false, autoCreate: false })
   .then(async () => {
-    await Promise.all(['User', 'Product', 'Sale', 'Store', 'BuildVideo', 'Reservation', 'BuyerReceipt', 'LoyaltyWallet', 'PointClaim', 'RewardRedemption', 'StoreReward']
-      .map((model) => require(`./models/${model}`).init()));
+    const db = mongoose.connection.db;
+    const { verifyEarlier, audits } = require('./utils/databaseStages');
+    const existing = await db.listCollections({ name: { $in: [
+      'storeloyaltywallets', 'loyaltywallets', 'rewardredemptions', 'buyerreceipts', 'reservations', 'products', 'sales', 'storerewards'
+    ] } }).hasNext();
+    // A new installation has no historical data to migrate.
+    if (!existing) await audits['2'](db, true);
+    else await verifyEarlier(db).catch(error => {
+      console.error(error.message);
+      throw error;
+    });
+    await Promise.all(Object.values(mongoose.models).map(model => model.createIndexes()));
     await require('./utils/initializeEvents')();
     await require('./utils/storeRewards').importEnabledTemplates();
+    const expiry = require('./utils/rewardExpiry');
+    const holds = require('./utils/reservationExpiry');
     console.log(`Connected to MongoDB database: ${mongoose.connection.name}`);
-    app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+    const server = app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+    const { monitor } = require('./utils/reconciliation');
+    server.once('close', expiry.startExpiryWorker(() => monitor('rewards', expiry.sweepExpired)));
+    server.once('close', expiry.startExpiryWorker(() => monitor('reservations', holds.sweepExpired)));
   })
   .catch(async (err) => {
     console.error('Database connection failure:', err.name);

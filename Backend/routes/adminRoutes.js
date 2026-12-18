@@ -5,6 +5,42 @@ const Product = require('../models/Product');
 const User = require('../models/User');
 const { catalogScope } = require('../controllers/productController');
 const storeRewards = require('../utils/storeRewards');
+const reconciliation = require('../utils/reconciliation');
+
+const verifiedAdmin = [auth, catalogOwner, (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  if (req.catalogOwner.role !== 'admin' || !req.catalogOwner.isVerified) {
+    return res.status(403).json({ message: 'A verified administrator is required.' });
+  }
+  next();
+}];
+
+router.get('/database', verifiedAdmin, async (req, res) => {
+  const page = req.query.page ?? '1';
+  if (typeof page !== 'string' || !/^[1-9]\d{0,6}$/.test(page)) {
+    return res.status(400).json({ message: 'Invalid page number.' });
+  }
+  res.json(await reconciliation.health(Number(page)));
+});
+
+router.post('/reconciliation/:id/retry', verifiedAdmin, async (req, res) => {
+  const resolved = await reconciliation.retry(req.params.id, String(req.catalogOwner._id));
+  res.status(resolved ? 200 : 409).json({ resolved, message: resolved ? 'Resolved.' : 'Refresh checks and review the underlying issue.' });
+});
+
+router.post('/reconciliation/:id/resolve', verifiedAdmin, async (req, res, next) => {
+  const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
+  if (note.length < 10 || note.length > 500) {
+    return res.status(400).json({ message: 'Provide a review note of 10 to 500 characters.' });
+  }
+  try {
+    const resolved = await reconciliation.review(req.params.id, String(req.catalogOwner._id), note);
+    res.status(resolved ? 200 : 409).json({ resolved, message: resolved ? 'Review saved.' : 'No open inventory review found.' });
+  } catch (error) {
+    if (error.status === 409) return res.status(409).json({ message: error.message });
+    next(error);
+  }
+});
 
 router.get('/stock', auth, catalogOwner, async (req, res, next) => {
   try {
@@ -23,7 +59,7 @@ router.get('/dashboard', auth, catalogOwner, async (req, res, next) => {
     const user = req.catalogOwner;
     const [products, owners, totalUsers] = await Promise.all([
       Product.find(catalogScope(user)).sort({ createdAt: -1, _id: -1 }).lean(),
-      user.role === 'admin' ? User.find({ role: { $in: ['admin', 'seller'] } }).select('username storeName').lean() : [user],
+      user.role === 'admin' ? User.find({ role: 'seller', isVerified: true }).select('username storeName').lean() : [user],
       user.role === 'admin' ? User.countDocuments({}) : Promise.resolve(null)
     ]);
     res.set('Cache-Control', 'no-store').json({

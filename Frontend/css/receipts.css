@@ -1,54 +1,82 @@
-/* Receipts page styles */
+/* Reserved kits stay visible above the completed purchase ledger. */
 .receipt-balance {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
   align-items: center;
-  margin-bottom: 24px;
+  margin-bottom: var(--space-8);
+  gap: var(--space-4) var(--space-8);
 }
-
-.receipt-balance strong {
-  color: var(--yellow);
-  margin-left: 6px;
+.receipt-balance p, .receipt-balance a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--type-sm);
+  font-weight: 550;
 }
+.receipt-balance .icon { font-size: 1.0625rem; color: var(--primary-hover); }
+.receipt-balance b, .receipt-balance strong {
+  font: 700 1.25rem/1.25 var(--display);
+  font-variant-numeric: tabular-nums;
+}
+.receipt-balance a {
+  margin-left: auto;
+  color: var(--primary-hover);
+  min-height: var(--control-size);
+}
+.receipt-balance a:hover { text-decoration: underline; }
 
-.receipt-list {
-  display: grid;
-  gap: 16px;
+.buyer-reservations { margin-bottom: var(--space-8); }
+.buyer-reservations h2 { margin-bottom: var(--space-4); }
+.buyer-reservations .empty .ghost-btn { margin: var(--space-2); text-decoration: none; }
+.past-holds { margin-top: var(--space-2); }
+.past-holds summary {
+  width: fit-content;
+  padding-block: var(--space-3);
+  color: var(--primary-hover);
+  font-size: var(--type-sm);
+  font-weight: 650;
 }
 
 .receipt-card {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 18px;
-  padding: 18px;
-  border-radius: 24px;
-  background: var(--card);
-  color: var(--ink);
-  box-shadow: var(--shadow);
+  gap: var(--space-5);
 }
-
-.receipt-card p {
-  color: var(--muted);
+.receipt-card p { color: var(--body); font-size: var(--type-sm); }
+.receipt-card .hold-timing p { font-weight: 600; color: var(--warning); }
+.receipt-card:not(:has(.cancel-reservation)) .hold-timing p { color: var(--muted); }
+.receipt-card small { display: block; margin-top: var(--space-1); }
+.receipt-icon, .reservation-photo {
+  width: 72px;
+  aspect-ratio: 1;
+  border-radius: var(--radius-inner);
 }
-
-@media (min-width: 641px) {
-  .receipt-toolbar {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 230px) auto;
-  }
-  .receipt-toolbar:not(:has(select)) {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-}
-
 .receipt-icon {
-  width: 68px;
-  height: 72px;
   display: grid;
   place-items: center;
-  border-radius: 18px;
-  background: linear-gradient(135deg, var(--yellow), var(--orange));
-  color: var(--ink);
-  font-weight: 1000;
+  background: var(--primary-soft);
+  color: var(--primary-hover);
+  font-size: 1.5rem;
+}
+.reservation-photo { object-fit: contain; background: var(--subtle); padding: var(--space-1); }
+#clearReceiptFilters { display: flex; margin: var(--space-3) auto 0; }
+
+@media (min-width: 641px) {
+  .receipt-toolbar { grid-template-columns: minmax(0, 1fr) minmax(0, 205px) auto; }
+  .receipt-toolbar:not(:has(select)) { grid-template-columns: minmax(0, 1fr) auto; }
+}
+@media (max-width: 940px) {
+  .receipt-balance { gap: var(--space-2) var(--space-5); }
+  .receipt-balance a { margin-left: 0; }
+}
+@media (max-width: 640px) {
+  .receipt-balance { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .receipt-balance b, .receipt-balance strong { margin-left: auto; }
+  .receipt-balance a { border-top: 1px solid var(--line); padding-top: var(--space-2); }
+  .receipt-balance a .icon:last-child { display: none; }
+  .receipt-card { gap: var(--space-3); }
+  .receipt-icon, .reservation-photo { display: none; }
+  .receipt-card .ghost-btn, .receipt-card .primary-btn { width: 100%; }
 }

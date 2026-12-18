@@ -22,7 +22,7 @@
     };
   }
 
-  function create({ container, status, onSelect, onLocationPick }) {
+  function create({ container, status, cancelButton, onSelect, onLocationPick, onLocationCancel }) {
     const L = window.L;
     const unavailable = {
       available: false,
@@ -49,17 +49,23 @@
     let emptyDirectory = false;
     let picking = false;
     let draftMarker = null;
-    let tileError = false;
+    const failedTiles = new Set();
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "ghost-btn";
+    retry.id = "retryStoreMap";
+    retry.setAttribute("aria-controls", container.id);
+    retry.textContent = "Retry map";
+    retry.hidden = true;
+    status.after(retry);
     const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
     });
 
     function updateStatus() {
-      status.textContent = picking
-        ? "Select a point on the map for the store pin, or enter latitude and longitude in the form above."
-        : tileError
-        ? "Map imagery could not load. Check your connection or use a store's map and directions links below."
+      const instructions = picking
+        ? "Tap a location or use the arrow keys to move the map. Press Enter to place the pin at the center, or Escape to cancel."
         : !visibleStores.length
           ? emptyDirectory
             ? "No store locations have been added yet."
@@ -67,10 +73,30 @@
           : !markersById.size
             ? "These stores have no map coordinates yet. Use their map or directions links below."
             : hint;
+      const message = failedTiles.size
+        ? "Some map details could not load. " + (picking
+          ? "Check the coordinates before saving. " + instructions
+          : "Use the store addresses and directions below.")
+        : instructions;
+      if (status.textContent !== message) status.textContent = message;
+      retry.hidden = !failedTiles.size;
     }
 
-    tiles.on("loading", () => { tileError = false; });
-    tiles.on("tileerror", () => { tileError = true; updateStatus(); });
+    // A successful tile elsewhere in the viewport cannot resolve an existing gap.
+    tiles.on("tileerror", ({ tile }) => {
+      if (!tile.isConnected) return;
+      failedTiles.add(tile);
+      if (failedTiles.size === 1) updateStatus();
+    });
+    tiles.on("tileunload", ({ tile }) => {
+      if (failedTiles.delete(tile) && !failedTiles.size) updateStatus();
+    });
+    retry.addEventListener("click", () => {
+      container.focus();
+      // Redraw just the imagery, keeping the current view, pins and editor draft.
+      tiles.redraw();
+      status.textContent = "Retrying map…";
+    });
     tiles.on("load", updateStatus);
     tiles.addTo(map);
 
@@ -121,12 +147,14 @@
 
     function stopPicking() {
       picking = false;
+      cancelButton.hidden = true;
       container.classList.remove("is-picking");
       updateStatus();
     }
 
     function startPicking() {
       picking = true;
+      cancelButton.hidden = false;
       container.classList.add("is-picking");
       updateStatus();
     }
@@ -139,10 +167,31 @@
       map.setView(coordinates, 16, { animate: false });
     }
 
-    map.on("click", (event) => {
+    function pickLocation(point) {
       if (!picking) return;
       stopPicking();
-      onLocationPick?.([event.latlng.lat, event.latlng.lng]);
+      onLocationPick?.([point.lat, point.lng]);
+    }
+
+    function cancelPicking() {
+      if (!picking) return;
+      stopPicking();
+      onLocationCancel?.();
+    }
+
+    cancelButton.addEventListener("click", cancelPicking);
+    map.on("click", event => pickLocation(event.latlng));
+    container.addEventListener("keydown", event => {
+      if (!picking) return;
+      // Leaflet markers, popup links and zoom controls have their own Enter action.
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelPicking();
+      } else if (event.key === "Enter" && event.target === container) {
+        event.preventDefault();
+        pickLocation(map.getCenter());
+      }
     });
 
     return { available: true, setStores, selectStore, showStores, startPicking, stopPicking, setDraftLocation };

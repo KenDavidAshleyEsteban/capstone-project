@@ -1,14 +1,21 @@
 const Product = require('../models/Product');
 const Reservation = require('../models/Reservation');
+const RewardRedemption = require('../models/RewardRedemption');
 const User = require('../models/User');
 const mongoose = require('mongoose');
-const { validateProduct, InputError } = require('../utils/productValidation');
+const { canonical } = require('../utils/sellerIds');
+const { validateProduct, InputError, MAX_STOCK } = require('../utils/productValidation');
 
 const catalogScope = (user) => user.role === 'admin' ? {} : { storeId: String(user._id) };
 
+async function publicScope() {
+  const sellers = await User.distinct('_id', { role: 'seller', isVerified: true });
+  return { storeId: { $in: sellers.map(String) } };
+}
+
 async function getProducts(req, res, next) {
   try {
-    res.json(await Product.find({}).sort({ createdAt: -1, _id: -1 }));
+    res.set('Cache-Control', 'no-store').json(await Product.find(await publicScope()).sort({ createdAt: -1, _id: -1 }));
   } catch (error) { next(error); }
 }
 
@@ -20,8 +27,8 @@ async function validateStore(storeId, user, existing) {
   // Preserve legacy store slugs on existing products. New assignments use account IDs.
   if (existing && storeId === existing.storeId) return;
   const owner = mongoose.isObjectIdOrHexString(storeId)
-    ? await User.findOne({ _id: storeId, role: { $in: ['seller', 'admin'] } }) : null;
-  if (!owner) throw new InputError('Choose an existing store owner.', 'storeId');
+    ? await User.findOne({ _id: storeId, role: 'seller', isVerified: true }) : null;
+  if (!owner) throw new InputError('Choose a verified seller.', 'storeId');
 }
 
 async function addProduct(req, res, next) {
@@ -29,9 +36,9 @@ async function addProduct(req, res, next) {
     const user = req.catalogOwner;
     const body = { ...req.body };
     if (user.role === 'seller') {
-      if (body.storeId && body.storeId !== String(user._id)) throw new InputError('Products must belong to your store.', 'storeId');
+      if (body.storeId && canonical(body.storeId) !== String(user._id)) throw new InputError('Products must belong to your store.', 'storeId');
       body.storeId = String(user._id);
-    } else body.storeId ??= String(user._id);
+    }
     const data = validateProduct(body);
     await validateStore(data.storeId, user);
     const product = await Product.create(data);
@@ -52,14 +59,35 @@ async function updateProduct(req, res, next) {
     }
     const data = validateProduct(body, product);
     await validateStore(data.storeId, req.catalogOwner, product);
-    if (data.storeId !== product.storeId) {
+    const transferring = data.storeId !== product.storeId;
+    const editingStock = Object.hasOwn(body, 'stock');
+    const pickups = transferring || editingStock ? await RewardRedemption.countDocuments({
+      productId: product._id, status: 'Ready for pickup', storeId: product.storeId
+    }) : 0;
+    if (transferring) {
       // A reservation deducts stock and increments this product's version in
       // one transaction. Optimistic save rejects a hold made after this check.
       const pending = await Reservation.exists({ productObjectId: product._id, status: 'Reserved' });
-      if (pending) {
+      if (pending || pickups) {
         return res.status(409).json({
           field: 'storeId',
-          message: 'Complete or cancel all pending reservations for this product before changing its store owner.'
+          message: pickups ? 'Wait for pending reward pickups to be collected or refunded before changing store owner.'
+            : 'Complete or cancel all pending reservations for this product before changing its store owner.'
+        });
+      }
+    }
+    if (editingStock) {
+      // Leave room for every held unit to return, even if all buyers cancel.
+      const [pending] = await Reservation.aggregate([
+        { $match: { productObjectId: product._id, status: 'Reserved' } },
+        { $group: { _id: null, units: { $sum: '$quantity' } } }
+      ]);
+      const reserved = (pending?.units ?? 0) + pickups;
+      const maxAvailable = MAX_STOCK - reserved;
+      if (data.stock > maxAvailable) {
+        return res.status(409).json({
+          field: 'stock', reserved, maxAvailable,
+          message: `Reservations and reward pickups hold ${reserved.toLocaleString('en-US')} units. Enter at most ${maxAvailable.toLocaleString('en-US')} available units.`
         });
       }
     }
@@ -70,4 +98,4 @@ async function updateProduct(req, res, next) {
   } catch (error) { next(error); }
 }
 
-module.exports = { getProducts, addProduct, updateProduct, catalogScope };
+module.exports = { getProducts, addProduct, updateProduct, catalogScope, publicScope };

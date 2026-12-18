@@ -1,13 +1,15 @@
 # Gunpla Hub
 
+Use the [defense checklist](DEFENSE_CHECKLIST.md) for the ten-step walkthrough, demo data, expected balances and recovery checks.
+
 Sellers manage products in **Seller Dashboard → Manage products**. Admins manage products at `/admin-dashboard.html`. The catalog supports adding and editing kits, price and stock changes, photo uploads or URLs, search, filters, and pagination. Products and uploaded photos are saved in MongoDB and loaded by the public home and discovery pages.
 
 ## Run locally
 
 1. Install Node.js 20.19 or newer and have MongoDB Atlas or a local MongoDB replica set ready. Reservations, stock deductions, points, and redemptions use transactions and require a replica set.
-2. In `Backend`, run `npm ci`.
+2. In `Backend`, run `npm ci` to install the versions in `package-lock.json`. Use `npm ci --omit=dev` for a production-only installation.
 3. Copy `Backend/.env.example` to `Backend/.env`. Set `MONGODB_URI` and a long random `JWT_SECRET`. Keep the supplied local `EMAIL_MODE=file`, `BACKEND_URL=http://127.0.0.1:5000`, and `FRONTEND_URL=http://127.0.0.1:5000` settings for local development.
-4. Run `npm start` from `Backend`.
+4. For an existing database, follow [the ordered database upgrade](#ordered-database-upgrade) first. Run `npm start` from `Backend`. For local development, `npm run dev` uses [Node.js watch mode](https://nodejs.org/docs/latest-v20.x/api/cli.html#--watch) to restart when the entry point or an imported module changes. A fresh installation initializes the wallet validator and indexes automatically.
 5. Open `http://127.0.0.1:5000/login.html`. Register a buyer or seller, open the verification link from the newest matching message in `.tmp/email-outbox/*.json`, then log in. File mode saves private development messages without sending email. Seller registration opens the dashboard's verification screen. After email verification, seller sign-in opens `/seller-dashboard.html`.
 
 Signed-in sellers use the Seller Dashboard for analytics, product management, store listings, and events. The frontend verifies the current account role before rendering a page and redirects sellers from other frontend routes. Signing out reopens the public home page.
@@ -24,12 +26,12 @@ By default the browser uses `/api` on the page's own origin, including its port.
 
 For separate hosts, set the optional public `GUNPLA_API_URL` in the Express environment to the full API base, including its path, for example `https://api.example.com/api`. Restart the server. Production requires HTTPS. A separately hosted static frontend can set `window.GUNPLA_API_URL` before loading `js/session.js`. That browser setting takes precedence. Keep secrets out of both values. The email verification settings `BACKEND_URL` and `FRONTEND_URL` are independent.
 
-All frontend pages share `Frontend/images/Wallpaper23.jpg` as their background through `css/base.css`. The fixed decorative layer uses `background-size: cover` to fill desktop and phone viewports without stretching or tiling. Portrait screens position the image at 68% horizontally to keep the Gundam visible; a dark overlay keeps content readable. The previous Galaxy animation is no longer loaded.
+The [frontend design system](Frontend/DESIGN.md) documents shared CSS variables, locally hosted fonts, navigation, controls and responsive layouts. Storefront and login illustrations use local images. Shopping and management pages use light surfaces to keep inventory, pricing and status labels legible.
 
 ## Catalog behavior
 
-- Admins can manage every product and assign it to a registered store owner. Sellers can create and edit only products whose `storeId` matches their user ID; the API verifies the current account role from MongoDB.
-- A product can change store owners only after every pending reservation has been completed or cancelled. A blocked transfer returns HTTP 409 and saves none of the requested changes. Cancellation returns stock once to the original store. If a historical reservation and product already have different owners, cancellation returns HTTP 409 and leaves both records unchanged for admin reconciliation.
+- Admins can manage all products and moderate reservations. Only verified sellers can own storefront inventory. Admin-owned, unverified and unassigned products stay visible in admin inventory but cannot be reserved or sold. Cancel existing ineligible holds before reassignment. Verified sellers manage only their own products.
+- Both public product feeds show only verified sellers' inventory. Transfers wait for every reservation and linked reward pickup to settle. A blocked transfer returns HTTP 409 and saves none of the requested changes. Stock edits must leave space for the return of all reserved units and outstanding product rewards. A historical owner mismatch blocks stock returns until an administrator reconciles it.
 - Older products may have store slugs such as `baguio-station`. An admin can edit each product and select its actual store owner to make it available in that seller's catalog. Store names are never used as proof of ownership.
 - SKU values are unique. Leave the SKU blank for a new product to generate one automatically.
 - Stock must be a nonnegative whole number. Automatic availability is out of stock at 0 units, low stock at 1–5, and available at 6+. Pre-order and Restock Soon can be selected explicitly.
@@ -37,6 +39,8 @@ All frontend pages share `Frontend/images/Wallpaper23.jpg` as their background t
 - Products, sales, buyer reservations, receipts, QR point claims, points, and reward redemptions are database-backed. Seller offer availability remains a per-account browser convenience and is not a buyer receipt or source of loyalty points.
 
 ## Buyer reservations, receipts, and rewards
+
+Reservations expire **48 hours** after creation. The buyer and seller see the pickup deadline. At the deadline, completion and cancellation close even if the background sweep has yet to run. The worker restores the held quantity to the original store once, records `Expired`, and creates no sale, receipt or points. Expiration history remains available. Existing holds without a deadline receive a full window at upgrade.
 
 Buyers reserve a catalog kit for in-store pickup. Reserving holds stock atomically and saves the quoted price, but creates no receipt or points. The buyer or owning store can cancel to return stock once. In **Seller dashboard → Buyer reservations**, the owning seller completes pickup after the purchase is settled in store; this creates one completed sale and a receipt for the buyer without deducting stock again. No online payment provider is integrated.
 
@@ -63,9 +67,28 @@ For older unclaimed receipts, open **Receipts → View QR**. Scan the code with 
 
 The dashboard's 15-second stock checks compare reward versions and linked products. Cards refresh after changes while the editor is closed. A stale save asks the seller to refresh. A missing, reassigned or unavailable linked product stops redemption. Pausing or archiving an offer preserves existing pickup codes.
 
+### Recovering an interrupted redemption
+
+If a connection drops after confirmation, choose **Check status** in the dialog or **Check redemption status** on the Rewards page. Reopening Rewards also checks the saved request automatically. A successful lookup reopens the original pickup or shows its collected or refund status. Checking never initiates a purchase.
+
+If the server has no matching record yet, review the offer and choose **Retry redemption**. The client checks once more and reuses the original request ID if no record exists. A delayed first response and a retry can therefore produce only one pickup and one debit. If the status service is unavailable, try checking again later.
+
+The browser saves the request ID, seller ID, reward ID and quoted revision before sending. Recovery is scoped to the signed-in buyer and API address. The authenticated `GET /api/buyer/redemptions/by-request/:requestId` lookup returns the original result and current store balance. The saved request is removed after the result is shown or the purchase is definitively rejected. If you switch devices or clear site data, check **Your reward pickup records** before redeeming again.
+
+### Pickup deadline and refund policy
+
+- Buyers have **seven days (168 hours)** from redemption to collect. The exact deadline appears in local time in the buyer's pickup history and the issuing seller's preview. The seller must confirm **before** that time. Opening a preview, refreshing a QR or editing an offer never extends the window.
+- At the deadline both the QR and the manual code stop working. Uncollected rewards automatically refund **100% of the original point cost** to the buyer's wallet at the issuing store. There is no fee. The original debit and refund remain in point activity. Net points spent decrease, and lifetime earnings stay unchanged. Collected rewards receive no expiry refund.
+- Expiry releases one dedicated unit or one unit of the original linked product. Unlimited rewards release no stock. Archiving or pausing a reward keeps its pickup deadlines and does not republish it on refund. Outstanding pickups reserve room for returns and block transfers of held products and changes away from dedicated inventory while units are held.
+- The server runs a sweep on startup and every minute after the previous sweep finishes. Account and pickup checks also process overdue rewards. During downtime the deadline still applies, and refunds resume when the server returns. A transaction commits expiry, wallet credit and stock changes together. A failed refund is retried. Monitor server logs for `Reward refund failed` and reconcile inconsistent wallets before retrying.
+- **Refund verification.** New pickups record the charged wallet and points in `rewardredemptions.debit` in the same transaction as the debit. Refunds protect other pending and collected charges, including spending moved by an administrator or allocated from a pooled wallet. A failed check leaves the pickup in **Refund pending**, preserves stock and points, and keeps the reconciliation case open.
+- **Historical refunds.** For pickups without a debit record, the wallet's net spending must match the full store redemption history plus imported spending. If a previous pooled migration has positive spending and no `loyaltywallets.spentByStore`, review the original claims and receipts in their migration order. Verify each store's share against the original pooled spending before recording the reviewed array of `{ storeId, spent }` entries. Use one entry per contributing store with its lowercase account ID and positive integer points. Leave the case open if the split is uncertain.
+- **Before retrying a refund**, verify the original charge, wallet ownership, any imported spending and the remaining pending and collected charges against the transaction records. Never increase spent points solely to clear a case. Retry through the admin dashboard after correcting the underlying records. Confirm a single credit, the correct stock return and closure of the case. Audit any incorrect refunds that already settled separately.
+- **Upgrade** — Stop older instances before starting the new server. Existing pending pickups with a store ID receive seven days from their first upgrade. Records without an issuing store still need manual review. Older unlinked pickups lack a reliable stock snapshot. Their points are refunded, and `rewardredemptions` records with `inventoryReview: true` require a stock check. This flag also covers missing, full or reassigned inventory. Check the original deduction before adjusting stock manually.
+
 ### Single-use reward pickup
 
-1. **Buyer** — The pickup QR appears immediately after redemption. Reopen it under **Rewards → Your reward pickup records → Show pickup QR**. Each signed QR lasts five minutes. Select **Refresh QR** after expiry to get a new image without spending more points. Keep the image and manual code private.
+1. **Buyer** — The pickup QR appears immediately after redemption. Reopen it under **Rewards → Your reward pickup records → Show pickup QR**. Each signed QR lasts up to five minutes or until the pickup deadline, whichever comes first. Select **Refresh QR** during the pickup window to get a new image without spending more points. Keep the image and manual code private.
 2. **Seller** — Open **Seller Dashboard → Store rewards → Scan pickup QR**. Allow camera access over HTTPS or localhost, or upload the buyer’s QR image. If scanning is unavailable, the buyer can reveal the 24-character manual code and the seller can enter it under **Verify code**. Receipt codes for earning points cannot be used here.
 3. **Handoff** — Check the reward, store and pickup reference. Scanning previews the record. Select **Confirm pickup** and wait for a successful response before handing over the item. If a connection drops, verify again to check the saved status. If a QR expires before confirmation, ask the buyer to refresh it and rescan. Never issue a second item for a collected reward.
 
@@ -77,9 +100,60 @@ The API accepts `GET` and `POST` on `/api/buyer/store/rewards` and versioned `PA
 
 At startup, the server initializes `storerewards` and imports earlier `User.rewardIds` opt-ins as unlimited starter rewards. Existing edits are preserved, and the old field is cleared only after copying. New stores begin with the starter rewards paused. No manual import is required.
 
+### Ordered database upgrade
+
+Back up the target replica set, rehearse on a restored copy, and pause writers during migration. Run the commands from `Backend` with `MONGODB_URI` pointing to the intended database. The migration account needs permission to create indexes and configure collection validation. Keep previews and transfer plans private. Existing installations check prerequisites before starting workers or serving requests.
+
+**Check [legacy TTL indexes](#legacy-ttl-indexes) before step 1.** MongoDB continues deleting eligible documents even when the application is stopped. Admin wallet settlement can assign pickup deadlines before the usual expiry stages.
+
+For each numbered database stage below, run `npm run db:stage -- N` for a read-only preview. An incomplete stage reports a nonzero exit code. Inspect the results, then run `npm run db:stage -- N --apply` for that stage alone. Repeat the preview and require `invalid: 0` and `enforced: true` before continuing. Each apply command checks earlier database stages first. If a check fails, stop and review the affected data before retrying. Restore from the backup if a rollback is necessary.
+
+1. **Protect outstanding pickups.** Run `npm run wallets:admin`. Review mixed-case admin IDs and duplicate balances before correcting IDs. Use `npm run wallets:admin -- --settle-due` to grant missing store-backed admin pickups seven days and refund only those already due. Active pickups block transfers. Wait for their deadlines or honor the pickups through the existing fulfillment workflow. Recheck before continuing. If a refund fails, reconcile its original debit and wallet before retrying.
+
+   For each `destinations` entry in the preview, assign the verified seller ID supported by the original sale and seller approval. Each key is `adminId:buyerId`. Resolve split obligations manually. Never infer ownership from a current catalog entry. Run `npm run wallets:admin -- --apply /path/to/reviewed.json` if transfers are needed. A transaction preserves source snapshots in `adminwallettransfers`, moves wallet totals and claims, and routes future receipt credits while preserving original sales and receipts. Repeat the preview and check balances. Require empty `outstanding`, `noncanonical` and `destinations` results.
+2. **Validate wallet totals.** Run stage `2`. Reconcile invalid ledgers against the original transactions. MongoDB requires nonnegative safe integers and enforces `balance = lifetimeEarned - lifetimeSpent` on store wallets.
+3. **Normalize seller IDs and reconcile duplicate credits.** Run stage `3` even if an earlier release already merged wallets. Review the [wallet reconciliation checks](#wallet-reconciliation-checks) below before applying. Resolve unverified owners and conflicting reward keys first. Check the unique buyer/store index and compare totals after migration.
+4. **Restrict administrators.** Run stage `4`. Resolve conflicting admin accounts explicitly. A partial unique index permits at most one admin. A new installation can still seed its first admin.
+5. **Use MongoDB time.** Run stage `5`. Verify the pickup deadline index and missing deadlines. The primary's clock governs QR validity, collection and refund timestamps. An existing deadline never moves. Pickups without a known funding store need manual review.
+6. **Expire reservations.** Run stage `6`. Verify the reservation deadline index and the 48-hour grace window for existing holds. Neither expiry index deletes records.
+7. **Verify public inventory.** Run `npm run test:integration`. This query change has no migration. Check both `/api/products` and `/api/products/stock` against verified, unverified and reassigned fixtures. Admin catalog access must remain intact.
+8. **Reconcile and monitor.** Run stage `8` to index open cases and import unresolved historical stock reviews. Start the server, verify both workers under **Admin dashboard → Database health & reconciliation**, and inspect outstanding cases before resuming normal operations.
+
+### Legacy TTL indexes
+
+Reward pickups and reservations must survive their deadlines so the workers can refund points and restore stock. Inspect both collections immediately when upgrading. The following previews are read-only. A nonzero exit with a populated `ttlIndexes` list means automatic deletion is active.
+
+| Collection | Preview from `Backend` | Remove reviewed deadline TTL indexes |
+| --- | --- | --- |
+| `rewardredemptions` | `npm run db:stage -- 5 --ttl-only` | `npm run db:stage -- 5 --ttl-only --apply` |
+| `reservations` | `npm run db:stage -- 6 --ttl-only` | `npm run db:stage -- 6 --ttl-only --apply` |
+
+1. Confirm the target database, preserve backups and index definitions, and pause application writes and other index changes. Review each reported name, key and expiry interval. Zero seconds, custom names, hidden indexes and partial filters can all cause deletion.
+2. Use the apply command only for an affected collection. It needs permission to drop indexes. It removes only nonunique single-field TTL indexes on `collectBy` for rewards or `expiresAt` for reservations. Any other TTL index on that collection blocks automatic changes and needs database administrator review. Preserve any uniqueness requirements when replacing such an index.
+3. Repeat that collection's preview and require `ttlIndexes: []` and `enforced: true` before continuing. Index changes are separate from data transactions. If a command fails partway, inspect the current indexes again. The `--ttl-only` operation never backfills dates or runs settlement. Continue with the ordered upgrade from step 1. Full stages 5 and 6 also check for unsafe indexes before backfilling and verify the regular status/deadline indexes.
+4. Check past deadlines against pre-deletion backups, debits, refunds and inventory movements. Removing an index cannot recover deleted records. Reconcile missing obligations individually and verify that a refund or stock return has not already posted. Avoid restoring old records directly into a live database with an active TTL index.
+
+Startup refuses unsafe TTL indexes. If one appears while the server is running, the admin database panel reports it. New redemptions or reservations in the affected collection return HTTP 503 before deducting points or stock. Existing request lookups and worker sweeps remain available for surviving records. Restrict index management to trusted operators and remove the unsafe index promptly.
+
+### Wallet reconciliation checks
+
+Run `npm run db:stage -- 3` from `Backend` on a restored copy first. The preview groups exact duplicates and differently cased seller IDs by buyer and seller. It also checks earlier merges recorded in `sellerwalletmerges` that have no verification stamp. A previously combined balance without an archive or remaining duplicate needs a separate ledger review.
+
+- `duplicateGroups` counts current duplicate pairs. `pendingMergeGroups` counts earlier merges awaiting verification.
+- `adjustments` lists each proposed balance change. Check the recorded and verified values against the underlying purchases. Each positive claim must match a unique claimed receipt for that buyer and credited seller. A copied 100-point wallet backed by one purchase retains 100 points. Two distinct 100-point purchases retain 200.
+- `review` lists inconsistencies that block the entire stage. Resolve missing or conflicting evidence, ambiguous historical spending and overdrawn accounts against original transactions. Keep the existing records until the discrepancy is understood. The migration never resets a deficit to zero.
+
+Ready and collected rewards count as spending. Expired rewards with recorded refunds do not. After checking the backup, pausing writers, and confirming stages 1 and 2, run `npm run db:stage -- 3 --apply`. The transaction rechecks the ledger, records the original snapshots and verified totals, and normalizes references together. Rerun the preview and require zero pending groups, no adjustments or reviews, and `enforced: true` before proceeding. The verification stamp prevents a later rerun from replaying old credits.
+
+### Refund and inventory review
+
+The admin panel reads `GET /api/admin/database?page=1` on demand. It lists open cases oldest first, 50 at a time, and checks wallet totals, database protections, overdue records and both workers. The sweeps run on startup and every minute after completion. A worker without a successful run for three minutes needs attention. Heartbeats persist in `expiryworkers`.
+
+Failures persist in `reconciliationcases` under one ID per operation and record. After correcting the original ledger, ownership or capacity issue, **Retry** runs the same conditional transaction as automatic processing. Concurrent retries cannot issue a second credit or inventory return. If points were refunded but stock is ambiguous, check the original deduction and reconcile the physical inventory before saving a review note. This closes only the stock review and records the administrator and time. It leaves both stock and points unchanged.
+
 ### Upgrading existing wallets
 
-Deploy the frontend and backend together and stop older backend instances before accepting new purchases. The new `storeloyaltywallets` collection has a unique compound index on `buyerId` and `storeId`. The old `loyaltywallets` collection and its buyer-only index remain intact. No manual index drop or migration command is needed.
+Deploy the frontend and backend together after the ordered upgrade. The `storeloyaltywallets` collection has a unique compound index on `buyerId` and `storeId`. The old `loyaltywallets` collection and its buyer-only index remain intact.
 
 On the first summary, claim or redemption, the server matches older point claims to the buyer's receipts. Earlier pooled spending consumes the oldest credits first because historical redemptions lack a funding store. The migration saves the split and marks the original wallet with `migratedAt` in one transaction. It preserves the unspent total, original pickup records and codes.
 
@@ -134,6 +208,8 @@ Admins open **Product dashboard → Review build videos** (`/video-review.html`)
 Restart the backend after pulling these changes: `server.js` now runs the same Express application used by the tests, including the sales, events/RSVP, and video routes, initial sample-event setup, and frontend assets.
 
 ## Verification
+
+After a dependency change, run `npm ci`, `npm audit --omit=dev` and `npm audit` from `Backend`. Check the production and full dependency trees separately. Include both `package.json` and `package-lock.json` in the release. The database schema and test replica set version are independent of the MongoDB driver version.
 
 The public Stores page (`/store.html`) starts with an empty directory and loads saved listings from `/api/stores`. Verified sellers add and manage their own listings in **Seller Dashboard → Store listings**. Listings support full addresses, barangay, descriptions, specialties, contact details, websites, and opening hours. Name, address, and city are required. Sellers can enter latitude and longitude or pick a location on the map. The directory publishes the saved listings, and admins can manage them from the Stores page. Editing or deleting requires the current revision to prevent overwriting another change. Directory entries are separate from seller accounts and catalog ownership. No example shops or ratings are supplied.
 

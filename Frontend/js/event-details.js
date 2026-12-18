@@ -82,11 +82,11 @@
           ${field("Cancellation / refund policy", text(event.cancellationPolicy))}
         </dl></section>
       </div></details>
-      <div class="event-actions"><button type="button" class="${going ? "ghost-btn" : "primary-btn"} event-rsvp" data-event-index="${index}" aria-pressed="${going}" ${canManage || (!going && !event.rsvpOpen) ? "disabled" : ""}>${canManage ? "Member RSVPs" : buttonLabel}</button>
+      ${canManage ? "" : `<div class="event-actions"><button type="button" class="${going ? "ghost-btn destructive" : "primary-btn"} event-rsvp" data-event-index="${index}" aria-pressed="${going}" ${!going && !event.rsvpOpen ? "disabled" : ""}>${buttonLabel}</button>
         ${registration ? `<a class="ghost-btn" href="${escape(registration)}" target="_blank" rel="noopener noreferrer">Register with organizer ↗</a>` : ""}
         <small class="event-rsvp-note">${going ? "Your RSVP is saved to your account. You can cancel to release your seat." : text(event.closedReason || "RSVP reserves one seat for your account. Any admission fee is paid directly to the organizer.")}</small>
-      </div>
-      ${canManage ? `<div class="event-admin-actions"><button type="button" class="ghost-btn event-edit" data-event-index="${index}">Edit event</button><button type="button" class="ghost-btn event-attendees" data-event-index="${index}">View attendees (${Number(event.attendeeCount) || 0})</button><div class="event-attendee-list" role="status"></div></div>` : ""}
+      </div>`}
+      ${canManage ? `<div class="event-admin-actions"><button type="button" class="primary-btn event-edit" data-event-index="${index}">Edit event</button><button type="button" class="ghost-btn event-attendees" data-event-index="${index}">View attendees (${Number(event.attendeeCount) || 0})</button><div class="event-attendee-list" role="status"></div></div>` : ""}
       <p class="event-action-status" role="status"></p>
     </article>`;
   }
@@ -94,19 +94,48 @@
   function mount({ container, events = [], isGuest = true, onRsvp, requireRsvpAccess, canManage = false, onEdit, onAttendees }) {
     if (!container) return;
     container.innerHTML = `
-      <aside class="event-notice"><strong>Plan your next build together.</strong><p>${events.some((event) => event.status === "sample") ? "Sample listings are shown while confirmed event details are being collected. RSVP is closed for these samples. " : ""}RSVP reserves one seat for your signed-in account. Cancel an RSVP to release your seat. Unconfirmed details are marked “To be announced.”</p></aside>
+      ${events.some(item => item.status === "sample") ? '<aside class="event-notice">Sample listings are for preview only. RSVPs open for confirmed events.</aside>' : ""}
       <div class="event-toolbar"><label for="eventSearch">Find an event<input type="search" id="eventSearch" placeholder="Search name, venue, or activity" /></label><label for="eventType">Event type<select id="eventType"><option value="all">All event types</option>${[...new Set(events.map((event) => event.type).filter(Boolean))].map((type) => `<option value="${escape(type)}">${escape(type)}</option>`).join("")}</select></label></div>
+      <div class="event-scope" role="group" aria-label="Show events">
+        <button type="button" data-scope="all" aria-pressed="true">All events</button>
+        <button type="button" data-scope="open" aria-pressed="false">Open for RSVP</button>
+        ${canManage ? '<button type="button" data-scope="sample" aria-pressed="false">Samples</button>'
+          : isGuest ? "" : '<button type="button" data-scope="going" aria-pressed="false">My RSVPs</button>'}
+      </div>
       <p id="eventCount" class="event-count" role="status"></p><div class="event-list" id="eventList"></div>`;
     const search = container.querySelector("#eventSearch");
     const type = container.querySelector("#eventType");
     const eventList = container.querySelector("#eventList");
+    const pending = new Map();
+    let scope = "all";
+    container.querySelector(".event-scope").addEventListener("click", event => {
+      const button = event.target.closest("[data-scope]");
+      if (!button) return;
+      scope = button.dataset.scope;
+      container.querySelectorAll("[data-scope]").forEach(item => item.setAttribute("aria-pressed", String(item === button)));
+      draw();
+    });
+    const matchesScope = item => scope === "all" || (scope === "open" && item.rsvpOpen) ||
+      (scope === "sample" && item.status === "sample") || (scope === "going" && item.myRsvp === "going");
+    function markSaving(button, message) {
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      const status = button.closest(".event-card").querySelector(".event-action-status");
+      status.dataset.feedback = "pending";
+      status.textContent = message;
+    }
     function draw() {
       const query = search.value.trim().toLowerCase();
       const matching = events.map((event, index) => ({ event, index })).filter(({ event }) =>
-        (type.value === "all" || event.type === type.value)
+        matchesScope(event) && (type.value === "all" || event.type === type.value)
         && [event.title, event.description, event.venue, event.address, ...(event.agenda || [])].join(" ").toLowerCase().includes(query));
-      eventList.innerHTML = matching.map(({ event, index }) => card(event, index, event.myRsvp === "going", isGuest, canManage)).join("") || '<div class="empty">No events match. Try another name or event type.</div>';
+      eventList.innerHTML = matching.map(({ event, index }) => card(event, index, event.myRsvp === "going", isGuest, canManage)).join("") ||
+        `<div class="empty">${scope === "going" && !query && type.value === "all" ? "You haven’t joined any events yet." : "No matching events. Try another filter."}</div>`;
       container.querySelector("#eventCount").textContent = `${matching.length} event${matching.length === 1 ? "" : "s"} found`;
+      eventList.querySelectorAll(".event-rsvp").forEach(control => {
+        const message = pending.get(events[control.dataset.eventIndex].id);
+        if (message) markSaving(control, message);
+      });
     }
     eventList.addEventListener("click", async (event) => {
       const button = event.target.closest(".event-rsvp, .event-edit, .event-attendees");
@@ -127,26 +156,48 @@
         return;
       }
       if (requireRsvpAccess && !requireRsvpAccess()) return;
-      if (isGuest || !onRsvp) return;
+      if (isGuest || !onRsvp || pending.has(item.id)) return;
       const cancel = item.myRsvp === "going";
-      button.disabled = true;
-      status.textContent = cancel ? "Cancelling your RSVP…" : "Saving your RSVP…";
+      const index = Number(button.dataset.eventIndex);
+      pending.set(item.id, cancel ? "Cancelling your RSVP…" : "Saving your RSVP…");
+      markSaving(button, pending.get(item.id));
+      const reload = container.querySelector("#reloadEvents");
+      if (reload) reload.disabled = true;
+      let message, state;
       try {
-        Object.assign(item, await onRsvp(item.id, cancel));
-        status.textContent = cancel ? "RSVP cancelled. Your seat has been released." : "RSVP confirmed and saved to your account.";
+        const saved = await onRsvp(item.id, cancel);
+        if (saved?.id !== item.id) throw new Error("RSVP unconfirmed. Reload events to check your place.");
+        Object.assign(item, saved);
+        state = "success";
+        message = cancel ? "RSVP cancelled. Your seat has been released." : "RSVP confirmed and saved to your account.";
       } catch (error) {
         if (error.event) Object.assign(item, error.event);
-        status.textContent = error.message;
+        state = error.event ? "error" : "warning";
+        message = error.message;
       } finally {
-        const going = item.myRsvp === "going";
-        button.disabled = !going && !item.rsvpOpen;
-        button.textContent = going ? "Cancel RSVP" : item.rsvpOpen ? "RSVP · Going" : "RSVP unavailable";
-        button.classList.toggle("ghost-btn", going);
-        button.classList.toggle("primary-btn", !going);
-        button.setAttribute("aria-pressed", String(going));
-        article.querySelector(".event-seat-count").textContent = `${item.attendeeCount || 0} going · ${item.availableSeats ?? "TBA"} seats left`;
-        article.querySelector(".event-rsvp-note").textContent = going ? "Your RSVP is saved to your account. You can cancel to release your seat." : item.closedReason || "RSVP reserves one seat for your account. Any admission fee is paid directly to the organizer.";
+        pending.delete(item.id);
+        if (reload) reload.disabled = pending.size > 0;
       }
+      // Searching or switching filters replaces the original card while the
+      // server is saving. Apply the result to the current view only.
+      if (!eventList.isConnected) return;
+      const current = eventList.querySelector(`.event-rsvp[data-event-index="${index}"]`)?.closest(".event-card");
+      const restoreFocus = document.activeElement === document.body && button.isConnected;
+      if (!current || !matchesScope(item)) {
+        draw();
+        container.querySelector("#eventCount").textContent += ` · ${item.title} — ${message}`;
+        if (restoreFocus) container.querySelector('[data-scope][aria-pressed="true"]').focus({ preventScroll: true });
+        return;
+      }
+      const detailsOpen = current.querySelector("details").open;
+      current.outerHTML = card(item, index, item.myRsvp === "going", isGuest, canManage);
+      const action = eventList.querySelector(`.event-rsvp[data-event-index="${index}"]`);
+      const updated = action.closest(".event-card");
+      updated.querySelector("details").open = detailsOpen;
+      const result = updated.querySelector(".event-action-status");
+      result.dataset.feedback = state;
+      result.textContent = message;
+      if (restoreFocus && !action.disabled) action.focus({ preventScroll: true });
     });
     search.addEventListener("input", draw);
     type.addEventListener("change", draw);

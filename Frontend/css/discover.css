@@ -1,1 +1,53 @@
-/* Discover page styles */
+.catalog-intro, .catalog-results {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  justify-content: space-between;
+}
+.catalog-intro { margin-bottom: var(--space-6); }
+.catalog-intro a { align-self: end; }
+.kit-filters {
+  grid-template-columns: minmax(240px, 1fr) repeat(3, minmax(135px, 170px)) auto;
+  align-items: center;
+  gap: var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  padding: var(--space-4);
+  box-shadow: var(--shadow);
+}
+.kit-filters select { padding-inline: 10px; }
+.pickup-filter, .clear-filters {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--control-size);
+  font-size: var(--type-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.pickup-filter { padding: 0 var(--space-2); }
+.pickup-filter input { width: 18px; height: 18px; }
+.pickup-filter:has(:checked), .clear-filters { color: var(--primary-hover); }
+.clear-filters:hover { text-decoration: underline; }
+.catalog-results { min-height: 62px; }
+.catalog-results p { font-size: var(--type-sm); font-weight: 650; }
+#products .empty .icon { width: 32px; height: 32px; }
+#products .empty h2 { margin: var(--space-3) 0 var(--space-5); color: var(--text); font-size: 1.375rem; }
+
+@media (max-width: 980px) {
+  .kit-filters { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+  .kit-filters .search { grid-column: 1 / -1; }
+}
+@media (max-width: 640px) {
+  .catalog-intro { margin-bottom: var(--space-4); gap: var(--space-1); }
+  .catalog-intro a { padding: 0; background: transparent; border-color: transparent; color: var(--primary-hover); font-size: var(--type-xs); }
+  .kit-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: var(--space-3); gap: var(--space-2); }
+  .kit-filters select { padding-inline: 6px; }
+  .catalog-results { min-height: 52px; gap: var(--space-1); }
+}
+@media (max-width: 360px) {
+  .kit-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1.18fr); }
+}
